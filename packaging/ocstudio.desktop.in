@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=OC Context Studio
+GenericName=OpenCode Context Profile Manager
+Comment=Choose skills and MCP servers per session and see the token cost
+Exec=@EXEC@
+Icon=ocstudio
+Terminal=false
+Categories=Development;
+Keywords=opencode;context;profile;mcp;skills;tokens;
+StartupWMClass=ocstudio
+StartupNotify=true

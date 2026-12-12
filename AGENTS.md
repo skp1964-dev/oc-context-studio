@@ -1,0 +1,141 @@
+# AGENTS.md — oc-context-studio
+
+Context-profile manager for OpenCode V2. The app scans what OpenCode advertises
+(skills, MCP servers, instruction files), estimates the fixed prompt in tokens,
+and writes **profiles** that hide everything the user did not select.
+
+Read `docs/DESIGN.md` before changing behaviour and `docs/USERGUIDE+TUTORIAL.md`
+before changing the CLI or UI surface.
+
+## Build, test, install
+
+```sh
+cargo build --release          # binaries: target/release/{ocs,ocstudio}
+cargo test                     # core unit tests
+./target/release/ocs scan      # smoke test against the real machine
+make install                   # ~/.local/bin
+make install-desktop           # menu entry + icon
+```
+
+Isolate state while experimenting:
+
+```sh
+OCSTUDIO_HOME=/tmp/ocstudio-test ./target/release/ocs profile new x --preset lean
+OCSTUDIO_HOME=/tmp/ocstudio-test ./target/release/ocstudio
+```
+
+`OPENCODE_CONFIG_DIR` is honoured by the scanner, so a fake config dir can be
+used for inventory tests. `OPENCODE_BIN` overrides the launched binary.
+
+## Layout
+
+```
+crates/core/src/inventory.rs   skill roots, frontmatter, config parsing, deny matching
+crates/core/src/measure.rs     MCP initialize probes (stdio + HTTP), cache
+crates/core/src/profile.rs     Profile schema, presets, ordered rules, budget
+crates/core/src/apply.rs       agent Markdown, runtime config, launch
+crates/core/src/doctor.rs      findings
+crates/cli/src/main.rs         clap surface
+crates/gui/src/main.rs         egui app, measurement thread
+packaging/                     .desktop templates, icon
+docs/                          DESIGN.md, USERGUIDE+TUTORIAL.md
+```
+
+## Invariants (do not break)
+
+1. **Permission order** is deny-first, allow-last: broad `skill *` deny, per-skill
+   allows, broad `*_*` MCP deny, per-server `<name>_*` allows. OpenCode uses
+   last-match-wins.
+2. **MCP tool permission names** are `<server>_<tool>` (normalised by OpenCode).
+   Never assume the raw tool name.
+3. **Generated files are prefixed `ocstudio-`** and live in
+   `~/.config/opencode/agents/` or `~/.config/ocstudio/runtime/`. The app must
+   never write `~/.config/opencode/opencode.jsonc`.
+4. **Runtime configs list every known server**, with `disabled: true` for the
+   unselected ones. Servers merge by name across config documents; omission
+   cannot remove a global server.
+5. **Measurements** are `chars/4 + 25` tokens from `result.instructions` of a
+   JSON-RPC `initialize` (id 1, protocol 2025-11-25). Failures are stored with
+   `error` and must not override the estimate.
+6. **Profile JSON is user data.** Add fields with `#[serde(default)]`; never
+   require migrations.
+7. **`scripts`/paths in the runtime config are absolute.** `~` is expanded by
+   the helper, not by the shell.
+
+## Adding a feature
+
+- New inventory data → `inventory.rs`, add to `Inventory`, keep `Serialize`.
+- New profile setting → `profile.rs` with a serde default, then surface it in
+  `Profile::rules`, `apply.rs`, CLI and GUI in the same change.
+- New CLI command → `cli/src/main.rs`; print human output by default and support
+  `--json` for machine use.
+- New GUI state → `App`, reset it in `select()` if it is profile-scoped.
+- Background work in the GUI must use `std::thread` + `mpsc` and request a
+  repaint while running (see `start_measure` / `drain_measurements`).
+
+## Testing checklist
+
+Before claiming a change works:
+
+```sh
+cargo test
+cargo build --release
+./target/release/ocs scan
+./target/release/ocs doctor
+./target/release/ocs profile new demo --preset lean
+./target/release/ocs budget demo
+./target/release/ocs apply demo
+./target/release/ocs launch demo -- --help   # proves env + exec path
+./target/release/ocs revert demo
+```
+
+For a policy change, verify the isolated config actually reports the reduced
+skill list:
+
+```sh
+OPENCODE_CONFIG_DIR=$HOME/.config/ocstudio/runtime/demo \
+  opencode --standalone api get "/api/skill?location%5Bdirectory%5D=$PWD"
+```
+
+Expect only the profile's skills. If it returns the full inventory, the agent
+was not selected (check `default_agent`) or the permission order is wrong.
+
+For the GUI, `cargo build` is not enough: launch it with a display, confirm the
+window appears (`xwininfo -root -tree | grep "OC Context Studio"`), and capture a
+screenshot if layout changed.
+
+## Style
+
+- Rust 2021, `anyhow` at boundaries, no `unwrap` in user-facing paths.
+- Keep new dependencies rare; the core must build without GUI libraries.
+- Human output is plain text; `--json` mirrors the serialised structs.
+- Token numbers use `approx_tokens` (ceil chars/4); do not invent another formula.
+- GUI text stays short; row descriptions are truncated, full text in tooltips.
+
+## Traps
+
+- **JSONC is read with `json5`.** It tolerates comments and trailing commas but
+  is stricter than OpenCode in some edge cases; a parse failure should warn, not
+  panic, and must not disable scanning of other files.
+- **Skill IDs are path-derived and case-sensitive.** Nested `SKILL.md` uses the
+  containing directory name, not the relative path.
+- **Symlinks are followed** in skill roots, matching OpenCode. Canonicalise
+  roots before deduping or `~/.claude` gets scanned twice.
+- **`OPENCODE_CONFIG_DIR` hides the global plugins and skills.** Runtime configs
+  re-add `skills` explicitly; plugins are a known limitation (see roadmap).
+- **Policies vs permissions.** Global `policies` are authority-ordered and
+  cannot be lifted by a session. Profiles use permissions so they can toggle.
+- **egui/eframe is pinned to 0.31.** API names such as `from_id_salt` and
+  `DragValue::range` depend on it; bump deliberately and rebuild the GUI.
+- **The GUI borrow checker.** Do not mutate `self` while iterating
+  `self.profiles` — collect the index, then call `select`.
+- **Measurement side effects.** Send only `initialize`; never call tools. Kill
+  child processes on timeout and close stdin.
+- **Do not commit** `target/`, `~/.config/ocstudio`, or screenshots of a user's
+  private profile names.
+
+## Related docs
+
+- `docs/DESIGN.md` — architecture, OpenCode mechanics, failure modes, alternatives.
+- `docs/USERGUIDE+TUTORIAL.md` — install, tutorials, CLI reference, troubleshooting.
+- `README.md` — one-page overview.

@@ -1,0 +1,15 @@
+[package]
+name = "ocstudio-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ocs"
+path = "src/main.rs"
+
+[dependencies]
+ocstudio-core = { path = "../core" }
+anyhow.workspace = true
+serde_json.workspace = true
+clap = { version = "4", features = ["derive"] }

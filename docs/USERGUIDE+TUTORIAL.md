@@ -1,0 +1,364 @@
+# User Guide & Tutorial
+
+OC Context Studio keeps OpenCode's fixed prompt small and task-shaped. You
+define **profiles** (which skills and MCP servers a session may see), see what
+each one costs in tokens, and launch or switch with one action.
+
+- CLI: `ocs`
+- GUI: `ocstudio`
+
+![Skills tab](screenshot-skills.png)
+
+## 1. Install
+
+From this repository:
+
+```sh
+cargo build --release
+make install                 # ~/.local/bin/ocs and ~/.local/bin/ocstudio
+make install-desktop         # menu entry + icon
+make install-autostart       # also start the GUI on login (optional)
+```
+
+Requirements: Rust 1.80+, and for the GUI the usual X11/Wayland + OpenGL
+libraries. The CLI has no GUI dependencies. MCP measurement of remote servers
+uses `curl`.
+
+Remove autostart later with `make uninstall-autostart`.
+
+## 2. Concepts
+
+| Term | Meaning |
+|---|---|
+| **Inventory** | Everything OpenCode can see: skills from every root, MCP servers, instruction files, with token costs |
+| **Profile** | An allowlist of skill IDs and MCP servers + a model and a context window |
+| **Soft apply** | Writes a normal OpenCode agent with permission rules. Switch to it with Tab/`/agent`. Instant, per session, leaves servers connected |
+| **Hard apply** | Writes an isolated runtime config with unselected servers `disabled` and launches a private server. Saves context *and* connections |
+| **Fixed prompt** | Base harness + skill catalog + MCP instructions + instruction files, before any conversation |
+| **Measured / estimated** | MCP cost from a real `initialize` probe, or the 120-token fallback |
+
+Profiles are plain JSON in `~/.config/ocstudio/profiles/`. Nothing is hidden.
+
+## 3. Tutorial: from 300 skills to a profile that fits
+
+### Step 1 — look at the damage
+
+```sh
+ocs scan
+```
+
+```
+skills: 297 (250 advertised, 46 denied globally)
+  catalog tokens: ~22321 (visible)
+mcp servers: 37 (9 enabled, 9 measured)
+instructions: ~620 tokens (1 files)
+```
+
+`ocs doctor` explains what is wrong:
+
+```sh
+ocs doctor
+```
+
+Typical output: large catalog, compatibility roots, long descriptions, a fixed
+prompt that cannot fit 32k.
+
+### Step 2 — measure the MCP servers
+
+```sh
+ocs measure                 # enabled servers
+ocs measure --all           # include disabled ones
+ocs measure --server context7 --server codegraph
+```
+
+```
+server                 tokens   chars  status
+ingetrazo                1037    4046  ok
+context7                  466    1761  ok
+codegraph                 370    1377  ok
+```
+
+The estimate was 120/server. Real values can be 8× higher, which is why the
+budget moved after measuring. Results are cached in
+`~/.config/ocstudio/measurements.json`.
+
+### Step 3 — create profiles
+
+```sh
+ocs profile new lean --preset lean
+ocs profile new work --preset full
+ocs profile list
+```
+
+`lean` selects `opencode`, `report`, `find-skills` and no servers.
+`full` selects every curated `opencode`/project skill and every globally enabled
+server.
+
+### Step 4 — check the budget
+
+```sh
+ocs budget lean
+ocs budget work
+```
+
+```
+profile: lean  (window 32000)
+  base             2500
+  skills             82
+  mcp                 0
+  instructions      620
+  total            3202  10%
+```
+
+If the total is above ~60% of the window, remove skills/servers or pick a leaner
+profile.
+
+### Step 5 — apply and launch
+
+```sh
+ocs apply work
+ocs launch work
+```
+
+`apply` writes:
+
+- `~/.config/opencode/agents/ocstudio-work.md` — soft agent
+- `~/.config/ocstudio/runtime/work/` — hard config
+
+`launch` starts `opencode --standalone` with
+`OPENCODE_CONFIG_DIR=~/.config/ocstudio/runtime/work`. OpenCode now sees only
+the profile's skills and servers.
+
+To use the soft agent in your normal OpenCode window, press Tab (or `/agent`)
+and choose `ocstudio-work`. No restart is needed.
+
+### Step 6 — verify it worked
+
+```sh
+ocs budget work
+```
+
+and in OpenCode:
+
+```
+/agent          → ocstudio-work
+```
+
+The first request's fixed prompt is now the profile's total, not the full
+inventory.
+
+## 4. GUI tour
+
+Launch:
+
+```sh
+ocstudio
+ocstudio --profile work
+ocstudio --profile work --tab mcp
+```
+
+- **Top bar** — profile picker, New/Clone/Delete, Refresh, Save, Apply, Launch,
+  Revert; name, model and context window (32k/128k/200k/1M presets).
+- **Left panel** — profiles with skill/server counts; inventory summary.
+- **Skills tab** — checkbox per skill, exact cost, source root, `denied globally`
+  tag, filter, All/None.
+- **MCP servers tab** — checkbox per server, measured or estimated cost,
+  **Measure enabled** / **Measure all**, spinner while probing.
+
+![MCP tab with measured costs](screenshot-mcp.png)
+
+In the screenshot, `context7` costs 466 tokens and `ingetrazo` 1037 because both
+were measured; the `~120t` rows are unmeasured estimates. `globally off` marks
+servers disabled in the global config — they are still listed so a profile can
+turn them back on.
+- **Instructions tab** — files merged into every request with token counts;
+  add extra files per profile.
+- **Findings tab** — the same checks as `ocs doctor`.
+- **Bottom bar** — budget vs window with a colored bar and the breakdown.
+
+The budget bar turns amber above 55% and red above 80%. The GUI runs measurement
+on a background thread, so costs update while it works.
+
+Applying from the GUI saves the profile first. `Launch` applies, writes the
+runtime directory and starts a private OpenCode server.
+
+## 5. Recipes
+
+Copy these as starting points and adjust with `ocs profile set`.
+
+### 32k local model
+
+```sh
+ocs profile new tiny --preset lean
+ocs profile set tiny --window 32000 --model ollama/qwen3:8b
+ocs budget tiny
+```
+
+Keep 3–5 skills and zero MCP servers. Add only the server whose instructions you
+measured and need.
+
+### Embedded / firmware
+
+```sh
+ocs profile new embedded --preset lean
+ocs profile set embedded \
+  --add-skill esp-idf --add-skill zephyr-core --add-skill domain-embedded \
+  --add-mcp espressif-docs --add-mcp context7 \
+  --window 64000
+```
+
+### Web / API
+
+```sh
+ocs profile new web --preset lean
+ocs profile set web \
+  --add-skill axum-rust --add-skill api-design --add-skill postgres-best-practices \
+  --add-skill jwt-handling --add-mcp context7 --add-mcp gh_grep
+```
+
+### CAD / BIM
+
+```sh
+ocs profile new cad --preset lean
+ocs profile set cad \
+  --add-skill kicad --add-skill freecad --add-skill ifc --add-skill bim \
+  --add-mcp kicad-mcp --add-mcp freecad --add-mcp ifc
+```
+
+Note that `kicad-mcp`, `freecad` and `ifc` are heavy; measure them first and
+check the budget.
+
+### Documents / books
+
+```sh
+ocs profile new books --preset lean
+ocs profile set books \
+  --add-skill pdf --add-skill epub --add-skill ebook2pdf \
+  --add-mcp pdf-toolbox --add-mcp epub
+```
+
+## 6. CLI reference
+
+```
+ocs scan [--json] [--cwd DIR]
+ocs doctor [PROFILE] [--cwd DIR]
+ocs measure [--all] [--server NAME]... [--timeout SECS] [--json] [--cwd DIR]
+ocs budget PROFILE [--json] [--cwd DIR]
+ocs apply PROFILE
+ocs launch PROFILE [-- OPENCODE ARGS...]
+ocs revert PROFILE
+ocs profile list
+ocs profile new NAME [--preset full|lean|empty] [--from PROFILE]
+ocs profile show NAME
+ocs profile delete NAME
+ocs profile set NAME [--add-skill ID]... [--rm-skill ID]...
+                       [--add-mcp NAME]... [--rm-mcp NAME]...
+                       [--hard-off NAME]... [--model P/M] [--window N]
+                       [--description TEXT]
+```
+
+Examples:
+
+```sh
+ocs profile set work --rm-skill azure-ai --add-skill kicad
+ocs profile set work --window 200000 --model deepseek/deepseek-v4-pro
+ocs launch work -- --continue
+ocs scan --json | jq '.servers[] | select(.measured)'
+```
+
+Exit codes: `0` success, `1` error (message on stderr).
+
+## 7. Per-session switching without launching
+
+The soft agent is the fastest path:
+
+1. `ocs apply lean`
+2. In OpenCode, press Tab or `/agent` and pick `ocstudio-lean`.
+
+The next model step recomputes the skill list and MCP tool snapshot. Skills and
+instruction blocks outside the profile disappear; the conversation stays.
+
+This is the mechanism to use when a session is already open and the model starts
+to struggle. A hard launch is better when you also want to save connections and
+startup time.
+
+## 8. Files and state
+
+| Path | Purpose |
+|---|---|
+| `~/.config/ocstudio/profiles/*.json` | profile definitions (edit or version them) |
+| `~/.config/ocstudio/measurements.json` | cached MCP instruction costs |
+| `~/.config/ocstudio/runtime/<name>/` | generated isolated config for launches |
+| `~/.config/opencode/agents/ocstudio-*.md` | generated soft agents |
+| `~/.local/share/applications/ocstudio.desktop` | menu entry |
+| `~/.config/autostart/ocstudio.desktop` | login autostart |
+| `~/.config/opencode/backups/<timestamp>/` | pre-cleanup backups |
+
+Everything generated is named `ocstudio-*` or lives under
+`~/.config/ocstudio/runtime`. `ocs revert <name>` removes the agent and runtime
+directory; `ocs profile delete <name>` also removes the profile definition.
+
+## 9. Troubleshooting
+
+**A 32k model still refuses to start.**
+Run `ocs budget <profile>`. If the total is near the window, remove skills and
+servers, or use `lean`. Remember that MCP costs only drop after measuring
+unmeasured servers.
+
+**Skills I denied globally still show up.**
+A profile's `allow` rules are evaluated after the global `permissions`, and the
+last match wins. Either remove the skill from the profile (the GUI checkbox) or
+remove it from the profile's `skills` list.
+
+**MCP tools are still visible after a soft apply.**
+Check that the session is on the `ocstudio-*` agent. Existing sessions keep the
+agent chosen when they were created. Use `/agent` or start a new session; use
+`ocs launch` for hard isolation.
+
+**A server will not measure.**
+`HTTP 401 (needs OAuth/headers)` means the probe does not have credentials.
+Sign in with `/mcps` in OpenCode, or put the required header/API key in the
+server config with `{env:NAME}`. The profile still works; the cost stays the
+120-token estimate.
+
+**The GUI measure button seems stuck.**
+It probes sequentially with a 30s timeout per server. Watch the spinner and the
+status line; use **Measure enabled** to skip disabled servers.
+
+**Config got into a bad state after manual edits.**
+Restore from `~/.config/opencode/backups/<timestamp>/`, then `opencode reload`.
+The app itself never edits `opencode.jsonc`.
+
+**Autostart is annoying.**
+`make uninstall-autostart` (or delete
+`~/.config/autostart/ocstudio.desktop`).
+
+## 10. FAQ
+
+**Does this replace OpenCode's config?**
+No. It writes generated agents and a separate runtime directory. Your global
+config is only read (the deliberate exception is the cleanup pass documented in
+the backup directory).
+
+**Do profiles share credentials and sessions?**
+Yes. `OPENCODE_CONFIG_DIR` changes configuration discovery, not the data
+directory. Profiles are context choices, not accounts.
+
+**Why not edit descriptions automatically?**
+Descriptions carry the trigger phrases that make skill selection work. The app
+reports long ones; trimming is a deliberate edit with a backup, not a bulk
+rewrite.
+
+**Can I use the same profile in two terminals?**
+Yes, with `ocs launch`; each launch starts a private server. Soft agents are
+per session and can differ in the same project.
+
+**What about plugins?**
+A hard launch replaces the config directory, so plugins under
+`~/.config/opencode/plugins` do not load there. Use a soft agent if you need
+them.
+
+**Uninstall.**
+`make uninstall-autostart`, remove `~/.local/bin/ocs` and
+`~/.local/bin/ocstudio`, and delete `~/.config/ocstudio`. Generated
+`ocstudio-*` agents can be removed with `ocs revert` before deleting the app.

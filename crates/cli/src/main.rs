@@ -1,0 +1,328 @@
+use anyhow::{bail, Result};
+use clap::{Args, Parser, Subcommand};
+use ocstudio_core::doctor::{doctor, Level};
+use ocstudio_core::{apply, inventory, profile, Inventory, Profile};
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(name = "ocs", version, about = "OC Context Studio CLI: profile OpenCode's context")]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Scan skills, MCP servers and instruction files, with token estimates.
+    Scan {
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+    },
+    /// Report context-waste problems.
+    Doctor {
+        profile: Option<String>,
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+    },
+    /// Measure each MCP server's instruction block with a real initialize call.
+    Measure {
+        /// Include servers that are disabled in the config.
+        #[arg(long)]
+        all: bool,
+        /// Measure only these servers (repeatable).
+        #[arg(long = "server", action = clap::ArgAction::Append)]
+        server: Vec<String>,
+        /// Per-server timeout in seconds.
+        #[arg(long, default_value_t = 30)]
+        timeout: u64,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+    },
+    /// Manage profiles (sets of skills + MCP servers).
+    Profile {
+        #[command(subcommand)]
+        cmd: ProfileCmd,
+    },
+    /// Show a profile's context budget.
+    Budget {
+        name: String,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+    },
+    /// Apply a profile: write the agent file and the isolated runtime config.
+    Apply { name: String },
+    /// Launch OpenCode with a profile (private server, isolated config dir).
+    Launch {
+        name: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Remove the generated agent and runtime directory for a profile.
+    Revert { name: String },
+}
+
+#[derive(Subcommand)]
+enum ProfileCmd {
+    List,
+    New(NewArgs),
+    Show { name: String },
+    Delete { name: String },
+    Set(SetArgs),
+}
+
+#[derive(Args)]
+struct NewArgs {
+    name: String,
+    /// Start from an existing profile.
+    #[arg(long)]
+    from: Option<String>,
+    /// full | lean | empty
+    #[arg(long, default_value = "full")]
+    preset: String,
+}
+
+#[derive(Args)]
+struct SetArgs {
+    name: String,
+    #[arg(long = "add-skill", action = clap::ArgAction::Append)]
+    add_skill: Vec<String>,
+    #[arg(long = "rm-skill", action = clap::ArgAction::Append)]
+    rm_skill: Vec<String>,
+    #[arg(long = "add-mcp", action = clap::ArgAction::Append)]
+    add_mcp: Vec<String>,
+    #[arg(long = "rm-mcp", action = clap::ArgAction::Append)]
+    rm_mcp: Vec<String>,
+    #[arg(long = "hard-off", action = clap::ArgAction::Append)]
+    hard_off: Vec<String>,
+    #[arg(long)]
+    model: Option<String>,
+    #[arg(long)]
+    window: Option<usize>,
+    #[arg(long)]
+    description: Option<String>,
+}
+
+fn inv(cwd: Option<PathBuf>) -> Result<Inventory> {
+    let cwd = match cwd {
+        Some(p) => p,
+        None => std::env::current_dir()?,
+    };
+    Ok(inventory::scan(&cwd))
+}
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("ocs: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<()> {
+    match Cli::parse().cmd {
+        Cmd::Scan { json, cwd } => {
+            let i = inv(cwd)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&i)?);
+            } else {
+                print_scan(&i);
+            }
+        }
+        Cmd::Doctor { profile, cwd } => {
+            let i = inv(cwd)?;
+            let p = match profile {
+                Some(n) => Some(profile::load(&n)?),
+                None => None,
+            };
+            for f in doctor(&i, p.as_ref()) {
+                let tag = match f.level {
+                    Level::Info => "info",
+                    Level::Warn => "warn",
+                    Level::Critical => "CRIT",
+                };
+                println!("[{tag}] {}\n       {}", f.title, f.detail);
+            }
+        }
+        Cmd::Measure { all, server, timeout, json, cwd } => {
+            let i = inv(cwd)?;
+            let picked: Vec<&inventory::Server> = i
+                .servers
+                .iter()
+                .filter(|s| all || !s.disabled)
+                .filter(|s| server.is_empty() || server.contains(&s.name))
+                .collect();
+            if picked.is_empty() {
+                println!("nothing to measure");
+                return Ok(());
+            }
+            if !json {
+                println!(
+                    "measuring {} server(s), {}s timeout each...",
+                    picked.len(),
+                    timeout
+                );
+            }
+            let (_, fresh) =
+                ocstudio_core::measure::measure_and_store(&picked, std::time::Duration::from_secs(timeout));
+            if json {
+                println!("{}", serde_json::to_string_pretty(&fresh)?);
+            } else {
+                let mut rows = fresh;
+                rows.sort_by_key(|(_, m)| std::cmp::Reverse(m.tokens));
+                println!("{:<22} {:>6} {:>7}  {}", "server", "tokens", "chars", "status");
+                for (name, m) in rows {
+                    match m.error {
+                        Some(e) => println!("{name:<22} {:>6} {:>7}  error: {e}", "-", "-"),
+                        None => println!("{name:<22} {:>6} {:>7}  ok", m.tokens, m.chars),
+                    }
+                }
+            }
+        }
+        Cmd::Profile { cmd } => match cmd {
+            ProfileCmd::List => {
+                for p in profile::list_profiles()? {
+                    println!("{:<20} skills={:<4} servers={:<3} window={:<7} {}",
+                        p.name, p.skills.len(), p.servers.len(), p.model_context, p.description);
+                }
+            }
+            ProfileCmd::New(a) => {
+                let i = inv(None)?;
+                let mut p = match a.from {
+                    Some(from) => profile::load(&from)?,
+                    None => match a.preset.as_str() {
+                        "full" => Profile::full(&i),
+                        "lean" => Profile::lean(&i),
+                        "empty" => Profile::new(&a.name),
+                        other => bail!("unknown preset '{other}' (full|lean|empty)"),
+                    },
+                };
+                p.name = a.name;
+                let path = profile::save(&p)?;
+                apply::apply(&p, &i)?;
+                println!("created {} ({})", p.name, path.display());
+            }
+            ProfileCmd::Show { name } => {
+                let p = profile::load(&name)?;
+                println!("{}", serde_json::to_string_pretty(&p)?);
+            }
+            ProfileCmd::Delete { name } => {
+                let p = profile::load(&name)?;
+                apply::remove_agent(&p)?;
+                profile::delete(&name)?;
+                println!("deleted {name}");
+            }
+            ProfileCmd::Set(a) => {
+                let i = inv(None)?;
+                let mut p = profile::load(&a.name)?;
+                for s in a.add_skill {
+                    if !i.skills.iter().any(|x| x.id == s) {
+                        eprintln!("warning: skill '{s}' is not in the inventory");
+                    }
+                    if !p.skills.contains(&s) {
+                        p.skills.push(s);
+                    }
+                }
+                p.skills.retain(|s| !a.rm_skill.contains(s));
+                for s in a.add_mcp {
+                    if !i.servers.iter().any(|x| x.name == s) {
+                        eprintln!("warning: MCP server '{s}' is not configured");
+                    }
+                    if !p.servers.contains(&s) {
+                        p.servers.push(s);
+                    }
+                }
+                p.servers.retain(|s| !a.rm_mcp.contains(s));
+                for s in a.hard_off {
+                    if !p.hard_off.contains(&s) {
+                        p.hard_off.push(s);
+                    }
+                }
+                if let Some(m) = a.model {
+                    p.model = Some(m);
+                }
+                if let Some(w) = a.window {
+                    p.model_context = w;
+                }
+                if let Some(d) = a.description {
+                    p.description = d;
+                }
+                profile::save(&p)?;
+                apply::apply(&p, &i)?;
+                println!("updated {} (skills={} servers={})", p.name, p.skills.len(), p.servers.len());
+            }
+        },
+        Cmd::Budget { name, json, cwd } => {
+            let i = inv(cwd)?;
+            let p = profile::load(&name)?;
+            let b = p.budget(&i);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&b)?);
+            } else {
+                print_budget(&p, &b);
+            }
+        }
+        Cmd::Apply { name } => {
+            let i = inv(None)?;
+            let p = profile::load(&name)?;
+            let r = apply::apply(&p, &i)?;
+            println!("agent:   {}", r.agent_file.display());
+            println!("runtime: {}", r.runtime_dir.display());
+            println!("skills:  {}  servers: {}  disabled: {}", r.skills, r.servers, r.disabled_servers);
+            println!("launch:  ocs launch {name}");
+        }
+        Cmd::Launch { name, args } => {
+            let i = inv(None)?;
+            let p = profile::load(&name)?;
+            apply::launch(&p, &i, &args, true)?;
+        }
+        Cmd::Revert { name } => {
+            let p = profile::load(&name)?;
+            apply::remove_agent(&p)?;
+            println!("removed generated files for {name}");
+        }
+    }
+    Ok(())
+}
+
+fn print_scan(i: &Inventory) {
+    let advertised = i.skills.iter().filter(|s| s.autoinvoke && !s.globally_denied).count();
+    println!("skills: {} ({} advertised, {} denied globally)", i.skills.len(), advertised, i.skills.iter().filter(|s| s.globally_denied).count());
+    println!(
+        "  catalog tokens: ~{} (visible)",
+        i.skills.iter().filter(|s| !s.globally_denied).map(|s| s.tokens).sum::<usize>()
+    );
+    println!("  roots: {}", i.roots.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "));
+    println!("mcp servers: {} ({} enabled, {} measured)", i.servers.len(), i.servers.iter().filter(|s| !s.disabled).count(), i.servers.iter().filter(|s| s.measured).count());
+    println!("instructions: ~{} tokens ({} files)", i.instruction_tokens, i.instruction_files.len());
+    println!();
+    println!("heaviest skills:");
+    let mut s: Vec<_> = i.skills.iter().collect();
+    s.sort_by_key(|x| std::cmp::Reverse(x.tokens));
+    for x in s.iter().take(12) {
+        println!("  {:>6}  {:<28} {}", x.tokens, x.id, x.source);
+    }
+    if !i.warnings.is_empty() {
+        println!("\nwarnings:");
+        for w in &i.warnings {
+            println!("  {w}");
+        }
+    }
+}
+
+fn print_budget(p: &Profile, b: &ocstudio_core::Budget) {
+    println!("profile: {}  (window {})", p.name, b.window);
+    println!("  base          {:>7}", b.base);
+    println!("  skills        {:>7}  ({} selected)", b.skills, p.skills.len());
+    let servers = p.servers.iter().filter(|n| !p.hard_off.contains(n)).count();
+    println!("  mcp           {:>7}  ({} selected)", b.mcp, servers);
+    println!("  instructions  {:>7}", b.instructions);
+    println!("  total         {:>7}  {:.0}%", b.total, b.percent * 100.0);
+    let width = 40;
+    let filled = ((b.percent * width as f32) as usize).min(width);
+    println!("  [{}]{}", "#".repeat(filled), " ".repeat(width - filled));
+}

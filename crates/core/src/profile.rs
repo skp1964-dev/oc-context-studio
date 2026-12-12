@@ -1,0 +1,302 @@
+use crate::inventory::{
+    approx_tokens, studio_root, Inventory, Server, Skill,
+};
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Rule {
+    pub action: String,
+    pub resource: String,
+    pub effect: String,
+}
+
+impl Rule {
+    pub fn new(action: &str, resource: &str, effect: &str) -> Self {
+        Self {
+            action: action.into(),
+            resource: resource.into(),
+            effect: effect.into(),
+        }
+    }
+}
+
+fn default_window() -> usize {
+    128_000
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Profile {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default = "default_window")]
+    pub model_context: usize,
+    /// Skill IDs allowed by this profile. Everything else is denied.
+    #[serde(default)]
+    pub skills: Vec<String>,
+    /// MCP servers allowed by this profile (tools visible, instructions kept).
+    #[serde(default)]
+    pub servers: Vec<String>,
+    /// Servers that must not even connect when this profile is launched.
+    #[serde(default)]
+    pub hard_off: Vec<String>,
+    #[serde(default)]
+    pub extra_instructions: Vec<String>,
+}
+
+impl Profile {
+    pub fn new(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            description: String::new(),
+            model: None,
+            model_context: default_window(),
+            skills: Vec::new(),
+            servers: Vec::new(),
+            hard_off: Vec::new(),
+            extra_instructions: Vec::new(),
+        }
+    }
+
+    /// A sensible full profile: the user's curated global skills and the
+    /// servers that are enabled globally. Compatibility imports stay out
+    /// unless explicitly selected.
+    pub fn full(inv: &Inventory) -> Self {
+        let skills = inv
+            .skills
+            .iter()
+            .filter(|s| (s.source == "opencode" || s.source == "project") && !s.globally_denied)
+            .map(|s| s.id.clone())
+            .collect();
+        let servers = inv
+            .servers
+            .iter()
+            .filter(|s| !s.disabled)
+            .map(|s| s.name.clone())
+            .collect();
+        Self {
+            skills,
+            servers,
+            ..Self::new("full")
+        }
+    }
+
+    pub fn lean(inv: &Inventory) -> Self {
+        let want = ["opencode", "report", "find-skills"];
+        let skills = inv
+            .skills
+            .iter()
+            .filter(|s| want.contains(&s.id.as_str()) && !s.globally_denied)
+            .map(|s| s.id.clone())
+            .collect();
+        Self {
+            skills,
+            hard_off: inv.servers.iter().map(|s| s.name.clone()).collect(),
+            model_context: 32_000,
+            ..Self::new("lean")
+        }
+    }
+
+    pub fn selected_skills<'a>(&self, inv: &'a Inventory) -> Vec<&'a Skill> {
+        self.skills
+            .iter()
+            .filter_map(|id| inv.skills.iter().find(|s| &s.id == id))
+            .collect()
+    }
+
+    pub fn selected_servers<'a>(&self, inv: &'a Inventory) -> Vec<&'a Server> {
+        self.servers
+            .iter()
+            .filter(|n| !self.hard_off.contains(n))
+            .filter_map(|n| inv.servers.iter().find(|s| &s.name == n))
+            .collect()
+    }
+
+    pub fn budget(&self, inv: &Inventory) -> Budget {
+        let skills: usize = self.selected_skills(inv).iter().map(|s| s.tokens).sum();
+        let mcp: usize = self.selected_servers(inv).iter().map(|s| s.tokens).sum();
+        let mut instructions = inv.instruction_tokens;
+        for p in &self.extra_instructions {
+            if let Ok(t) = fs::read_to_string(expand_tilde(p)) {
+                instructions += approx_tokens(&t);
+            }
+        }
+        let base = crate::inventory::BASE_TOKENS;
+        let total = base + skills + mcp + instructions;
+        Budget {
+            base,
+            skills,
+            mcp,
+            instructions,
+            total,
+            window: self.model_context.max(1),
+            percent: total as f32 / self.model_context.max(1) as f32,
+        }
+    }
+
+    /// Ordered permission rules: broad denies first, then allows.
+    pub fn rules(&self) -> Vec<Rule> {
+        let mut rules = Vec::new();
+        rules.push(Rule::new("skill", "*", "deny"));
+        for id in &self.skills {
+            rules.push(Rule::new("skill", id, "allow"));
+        }
+        // Every MCP tool is named `<server>_<tool>` in the permission policy.
+        rules.push(Rule::new("*_*", "*", "deny"));
+        for server in &self.servers {
+            if self.hard_off.contains(server) {
+                continue;
+            }
+            rules.push(Rule::new(&format!("{server}_*"), "*", "allow"));
+        }
+        rules
+    }
+
+    pub fn slug(&self) -> String {
+        slug(&self.name)
+    }
+
+    pub fn agent_id(&self) -> String {
+        format!("ocstudio-{}", self.slug())
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if self.name.trim().is_empty() {
+            bail!("profile name is empty");
+        }
+        if self.name.len() > 60
+            || !self
+                .name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == ' ')
+        {
+            bail!("profile name may only contain letters, digits, '-', '_' and spaces");
+        }
+        Ok(())
+    }
+}
+
+pub fn slug(name: &str) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for c in name.chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+            dash = false;
+        } else if !dash {
+            out.push('-');
+            dash = true;
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+pub fn expand_tilde(p: &str) -> PathBuf {
+    if let Some(rest) = p.strip_prefix("~/") {
+        crate::inventory::home().join(rest)
+    } else {
+        PathBuf::from(p)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Budget {
+    pub base: usize,
+    pub skills: usize,
+    pub mcp: usize,
+    pub instructions: usize,
+    pub total: usize,
+    pub window: usize,
+    pub percent: f32,
+}
+
+pub fn profile_path(name: &str) -> PathBuf {
+    studio_root().join("profiles").join(format!("{name}.json"))
+}
+
+pub fn runtime_dir(name: &str) -> PathBuf {
+    studio_root().join("runtime").join(name)
+}
+
+pub fn list_profiles() -> Result<Vec<Profile>> {
+    let dir = studio_root().join("profiles");
+    let mut out = Vec::new();
+    if !dir.is_dir() {
+        return Ok(out);
+    }
+    for entry in fs::read_dir(&dir).context("read profiles dir")? {
+        let entry = entry?;
+        let p = entry.path();
+        if p.extension().and_then(|x| x.to_str()) != Some("json") {
+            continue;
+        }
+        if let Ok(text) = fs::read_to_string(&p) {
+            if let Ok(profile) = serde_json::from_str::<Profile>(&text) {
+                out.push(profile);
+            }
+        }
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    Ok(out)
+}
+
+pub fn load(name: &str) -> Result<Profile> {
+    let p = profile_path(name);
+    let text = fs::read_to_string(&p).with_context(|| format!("profile '{name}' not found at {}", p.display()))?;
+    Ok(serde_json::from_str(&text)?)
+}
+
+pub fn save(profile: &Profile) -> Result<PathBuf> {
+    profile.validate()?;
+    let dir = studio_root().join("profiles");
+    fs::create_dir_all(&dir)?;
+    let p = profile_path(&profile.name);
+    let text = serde_json::to_string_pretty(profile)?;
+    fs::write(&p, text)?;
+    Ok(p)
+}
+
+pub fn delete(name: &str) -> Result<()> {
+    let p = profile_path(name);
+    if p.is_file() {
+        fs::remove_file(&p)?;
+    }
+    let rt = runtime_dir(name);
+    if rt.is_dir() {
+        fs::remove_dir_all(rt)?;
+    }
+    Ok(())
+}
+
+pub fn find<'a>(profiles: &'a [Profile], name: &str) -> Option<&'a Profile> {
+    profiles
+        .iter()
+        .find(|p| p.name == name || p.slug() == slug(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slugs() {
+        assert_eq!(slug("BIM & CAD"), "bim-cad");
+        assert_eq!(slug("  x  "), "x");
+    }
+
+    #[test]
+    fn rules_order() {
+        let mut p = Profile::new("x");
+        p.skills = vec!["a".into()];
+        p.servers = vec!["context7".into()];
+        let r = p.rules();
+        assert_eq!(r[0].effect, "deny");
+        assert_eq!(r[1].resource, "a");
+        assert_eq!(r.last().unwrap().action, "context7_*");
+    }
+}

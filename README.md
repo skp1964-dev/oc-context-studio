@@ -1,0 +1,159 @@
+# OC Context Studio
+
+Profile manager for OpenCode's **context budget**: choose which skills and MCP
+servers a session may see, see what that costs in tokens, and switch without
+rewriting your global config by hand.
+
+Built after measuring a real setup where **299 advertised skills (~28.5k tokens)**
+plus 38 MCP servers meant a 32k-context model could not start a turn at all.
+After the first cleanup pass on this machine: **250 advertised skills (~22.3k tokens),
+46 denied in config, 28 of 37 MCP servers disabled**.
+
+```
+ocs        CLI: scan, doctor, profile, budget, apply, launch
+ocstudio   GUI: profile editor, inventory, budget meter, one-click launch
+```
+
+## What it does
+
+- **Scans** every skill root OpenCode reads (including the `~/.claude` and
+  `~/.agents` compatibility roots), every MCP server in the effective config,
+  and all instruction files. Token counts are `chars / 4`.
+- **Measure** MCP instruction cost with a real JSON-RPC `initialize` probe
+  (stdio or HTTP), cache it, and use measured values in the budget.
+- **Profiles** are plain JSON: a set of skill IDs, a set of MCP servers, a model
+  and a context window. Everything not listed is denied.
+- **Two ways to apply**:
+  - *Soft* — writes `~/.config/opencode/agents/ocstudio-<name>.md` with
+    `permissions` rules. Switch with Tab / `/agent` in a running TUI. No restart,
+    no config rewrite. Skills and MCP instructions disappear from the next model
+    step because OpenCode rebuilds both from the session permission policy.
+  - *Hard* — writes an isolated runtime directory
+    (`~/.config/ocstudio/runtime/<name>/`) with all unselected servers
+    `disabled: true` and launches `opencode --standalone` with
+    `OPENCODE_CONFIG_DIR` pointing at it. Costs nothing in context and nothing
+    in connections.
+- **Budget meter** shows fixed prompt vs the selected model window and warns
+  before launch.
+- **Doctor** flags V1 `enabled` fields, large catalogs, compatibility imports,
+  duplicate IDs, long descriptions and a fixed prompt that cannot fit 32k.
+
+## Build
+
+```sh
+cargo build --release
+make install          # ocs + ocstudio into ~/.local/bin
+```
+
+Requires Rust, and for the GUI the usual X11/Wayland + OpenGL dev libraries
+(`libx11`, `libxkbcommon`, `libgl`). The core and CLI have no GUI dependencies.
+
+## Quick start
+
+```sh
+ocs scan                       # what is in the context, and what it costs
+ocs doctor                     # what is wrong
+ocs measure                    # real MCP instruction cost
+ocs profile new lean --preset lean
+ocs profile new work --preset full
+ocs budget work
+ocs apply work                 # agent + runtime dir
+ocs launch work                # private server, isolated config
+ocstudio                       # or use the GUI
+```
+
+Selective edits:
+
+```sh
+ocs profile set work --add-skill kicad --add-mcp context7 --rm-mcp gi
+ocs profile set work --window 32000 --model deepseek/deepseek-flash
+ocs launch work -- --continue
+```
+
+## Data layout
+
+```
+~/.config/ocstudio/
+├── profiles/<name>.json        # profile definitions (yours, versionable)
+├── measurements.json           # cached MCP instruction costs
+└── runtime/<name>/
+    ├── opencode.jsonc          # generated isolated config
+    └── agents/<agent>.md       # generated agent for the private server
+
+~/.config/opencode/agents/ocstudio-<name>.md   # generated soft agent
+```
+
+Generated files are named `ocstudio-*`; `ocs revert <name>` removes them.
+Profiles themselves are never deleted unless you ask.
+
+## How the context savings work
+
+OpenCode V2 computes two things from the **effective permission policy** at each
+model step:
+
+1. the `<available_skills>` list (`Skill.available(skills, policy)`), and
+2. the tool snapshot, which decides whether an MCP server's instruction block is
+   included at all (`mcp/instructions.ts`: instructions are kept only if at least
+   one of that server's tools survives the snapshot).
+
+So a profile is just an ordered permission ruleset:
+
+```yaml
+permissions:
+  - { action: skill, resource: "*", effect: deny }
+  - { action: skill, resource: kicad, effect: allow }
+  - { action: "*_*", resource: "*", effect: deny }     # every MCP tool
+  - { action: "context7_*", resource: "*", effect: allow }
+```
+
+Broad denies first, allows last (last match wins). The plan separates:
+
+- **soft profile** = permissions only: instant, per-session, zero context, but
+  servers stay connected;
+- **hard profile** = generated `mcp.servers.*.disabled` + private server: also
+  saves connections, memory and startup time.
+
+## Safety
+
+- The quick-win pass that preceded this app wrote a backup of the previous
+  config to `~/.config/opencode/backups/<timestamp>/`.
+- `runtime/` is generated; delete it freely.
+- The GUI never edits `opencode.jsonc` in place: it writes its own agent files
+  and runtime directories.
+- `ocs apply` is idempotent.
+
+## Notes / limits
+
+- MCP instruction cost is measured on demand (`ocs measure` or the GUI button)
+  and cached; unmeasured servers fall back to 120 tokens. Skills and instruction
+  files are exact.
+- A profile's `skills` list is an allowlist; the inventory still scans the full
+  roots, so a profile can re-enable a globally denied skill by listing it.
+- `OPENCODE_CONFIG_DIR` isolates global config; credentials and sessions stay in
+  the data directory, so profiles share them.
+- Built-in virtual skills (`report`, `opencode`) do not appear in the filesystem
+  inventory; they can still be listed in a profile and will resolve at runtime.
+
+## Docs
+
+- [`docs/DESIGN.md`](docs/DESIGN.md) — architecture, OpenCode mechanics, failure modes.
+- [`docs/USERGUIDE+TUTORIAL.md`](docs/USERGUIDE+TUTORIAL.md) — install, tutorials, CLI reference.
+- [`AGENTS.md`](AGENTS.md) — build/test notes and invariants for coding agents.
+
+## Desktop
+
+```sh
+make install-desktop     # menu entry + icon
+make install-autostart   # start on login
+make uninstall-autostart
+```
+
+## Roadmap
+
+- Adopt skills into a library and trim descriptions (biggest remaining lever:
+  40+ descriptions exceed 600 chars).
+- Per-project overlay (`~/.config/opencode/project/<id>/`) so a profile follows
+  a repository without dirtying it.
+- Model-aware guard: refuse to launch when the fixed prompt exceeds the model
+  window, and suggest the lean preset.
+- Optional `inherit_plugins` for profile launches.
