@@ -10,7 +10,7 @@ pub const BASE_TOKENS: usize = 2500;
 pub const DEFAULT_MCP_TOKENS: usize = 120;
 
 pub fn approx_tokens(text: &str) -> usize {
-    (text.chars().count() + 3) / 4
+    text.chars().count().div_ceil(4)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -74,17 +74,18 @@ fn skill_roots(cwd: &Path) -> Vec<(String, PathBuf)> {
     let mut roots = Vec::new();
     let mut seen: Vec<PathBuf> = Vec::new();
     let h = home();
-    let push = |label: &str, p: PathBuf, roots: &mut Vec<(String, PathBuf)>, seen: &mut Vec<PathBuf>| {
-        if !p.is_dir() {
-            return;
-        }
-        let key = p.canonicalize().unwrap_or_else(|_| p.clone());
-        if seen.contains(&key) {
-            return;
-        }
-        seen.push(key);
-        roots.push((label.to_string(), p));
-    };
+    let push =
+        |label: &str, p: PathBuf, roots: &mut Vec<(String, PathBuf)>, seen: &mut Vec<PathBuf>| {
+            if !p.is_dir() {
+                return;
+            }
+            let key = p.canonicalize().unwrap_or_else(|_| p.clone());
+            if seen.contains(&key) {
+                return;
+            }
+            seen.push(key);
+            roots.push((label.to_string(), p));
+        };
     for (label, p) in [
         ("claude", h.join(".claude/skills")),
         ("agents", h.join(".agents/skills")),
@@ -108,7 +109,9 @@ fn skill_roots(cwd: &Path) -> Vec<(String, PathBuf)> {
 }
 
 fn read(path: &Path) -> Option<String> {
-    fs::read_to_string(path).ok().map(|t| t.replace("\r\n", "\n"))
+    fs::read_to_string(path)
+        .ok()
+        .map(|t| t.replace("\r\n", "\n"))
 }
 
 fn frontmatter(text: &str) -> Option<&str> {
@@ -332,7 +335,10 @@ fn collect_servers(value: &serde_json::Value, servers: &mut BTreeMap<String, Ser
             })
             .unwrap_or_default();
         // V2: disabled. Legacy V1: enabled=false.
-        let disabled = obj.get("disabled").and_then(|v| v.as_bool()).unwrap_or(false)
+        let disabled = obj
+            .get("disabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
             || obj.get("enabled").and_then(|v| v.as_bool()) == Some(false);
         let tokens = DEFAULT_MCP_TOKENS;
         servers.insert(

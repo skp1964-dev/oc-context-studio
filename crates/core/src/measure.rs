@@ -137,7 +137,7 @@ fn measure_stdio(server: &Server, timeout: Duration) -> Measurement {
     let argv: Vec<String> = cmd
         .iter()
         .filter_map(|x| x.as_str())
-        .map(|s| env_value(s))
+        .map(env_value)
         .collect();
     if argv.is_empty() {
         return Measurement {
@@ -342,7 +342,10 @@ pub fn measure_server(server: &Server, timeout: Duration) -> Measurement {
 }
 
 /// Measure servers and merge into the cache. Returns the updated cache.
-pub fn measure_and_store(servers: &[&Server], timeout: Duration) -> (Measurements, Vec<(String, Measurement)>) {
+pub fn measure_and_store(
+    servers: &[&Server],
+    timeout: Duration,
+) -> (Measurements, Vec<(String, Measurement)>) {
     let mut cache = load();
     let mut fresh = Vec::new();
     for s in servers {

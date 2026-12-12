@@ -1,0 +1,68 @@
+.TH OCS 1 "2026-12-12" "oc-context-studio 0.1.0" "User Commands"
+.SH NAME
+ocs \- manage OpenCode context profiles
+.SH SYNOPSIS
+.B ocs
+.I command
+.RI [ options ]
+.SH DESCRIPTION
+.B ocs
+scans the skills, MCP servers and instruction files that OpenCode advertises,
+estimates their cost in tokens, and applies named profiles that hide everything
+the current task does not need.
+.PP
+A profile can be applied as a normal OpenCode agent (instant, per session) or
+generated as an isolated configuration directory that is launched with a private
+server.
+.SH COMMANDS
+.TP
+.B scan
+Print the inventory and the token cost of the skill catalog.
+.TP
+.B doctor
+Report context waste and configuration mistakes.
+.TP
+.B measure
+Measure each MCP server's instruction block with a JSON-RPC initialize call.
+Options: \fB\-\-all\fP, \fB\-\-server NAME\fP, \fB\-\-timeout SECS\fP,
+\fB\-\-json\fP.
+.TP
+.B budget \fIPROFILE\fP
+Show the fixed prompt size against the profile's context window.
+.TP
+.B apply \fIPROFILE\fP
+Write the generated agent and the isolated runtime configuration.
+.TP
+.B launch \fIPROFILE\fP [\fIargs\fP...]
+Start OpenCode with the profile's config directory and a private server.
+.TP
+.B revert \fIPROFILE\fP
+Remove the generated agent and runtime directory.
+.TP
+.B profile
+Manage profiles: \fBlist\fP, \fBnew\fP, \fBshow\fP, \fBdelete\fP, \fBset\fP.
+.TP
+.B profile new \fINAME\fP
+Create a profile. \fB\-\-preset full|lean|empty\fP selects the starting set;
+\fB\-\-from PROFILE\fP clones an existing one.
+.TP
+.B profile set \fINAME\fP
+Edit a profile with \fB\-\-add\-skill\fP, \fB\-\-rm\-skill\fP,
+\fB\-\-add\-mcp\fP, \fB\-\-rm\-mcp\fP, \fB\-\-hard\-off\fP,
+\fB\-\-model\fP, \fB\-\-window\fP and \fB\-\-description\fP.
+.SH FILES
+.TP
+.I ~/.config/ocstudio/profiles/*.json
+Profile definitions.
+.TP
+.I ~/.config/ocstudio/measurements.json
+Cached MCP instruction costs.
+.TP
+.I ~/.config/ocstudio/runtime/
+Generated isolated configurations.
+.TP
+.I ~/.config/opencode/agents/ocstudio-*.md
+Generated soft agents.
+.SH SEE ALSO
+.BR ocstudio (1),
+.I https://github.com/skp1964-dev/oc-context-studio

@@ -167,7 +167,10 @@ impl App {
         let (tx, rx) = std::sync::mpsc::channel();
         self.measure_rx = Some(rx);
         self.measuring = true;
-        self.status = format!("Measuring {} server(s) — this can take a minute…", servers.len());
+        self.status = format!(
+            "Measuring {} server(s) — this can take a minute…",
+            servers.len()
+        );
         std::thread::spawn(move || {
             let mut cache = measure::load();
             for s in &servers {
@@ -221,7 +224,8 @@ impl App {
         }
     }
 
-    fn run(&mut self, action: Action) {        let result: Result<String> = (|| match action {
+    fn run(&mut self, action: Action) {
+        let result: Result<String> = (|| match action {
             Action::Refresh => {
                 self.inv = inventory::scan(&self.cwd);
                 self.reload_profiles();
@@ -237,7 +241,11 @@ impl App {
                 p.description = "New profile".into();
                 profile::save(&p)?;
                 self.reload_profiles();
-                let idx = self.profiles.iter().position(|x| x.name == p.name).unwrap_or(0);
+                let idx = self
+                    .profiles
+                    .iter()
+                    .position(|x| x.name == p.name)
+                    .unwrap_or(0);
                 self.select(idx);
                 Ok(format!("Created {}", p.name))
             }
@@ -249,7 +257,11 @@ impl App {
                 p.name = format!("{}-copy", p.name);
                 profile::save(&p)?;
                 self.reload_profiles();
-                let idx = self.profiles.iter().position(|x| x.name == p.name).unwrap_or(0);
+                let idx = self
+                    .profiles
+                    .iter()
+                    .position(|x| x.name == p.name)
+                    .unwrap_or(0);
                 self.select(idx);
                 Ok(format!("Cloned to {}", p.name))
             }
@@ -284,7 +296,11 @@ impl App {
                 profile::save(&p)?;
                 let report = apply::apply(&p, &self.inv)?;
                 self.reload_profiles();
-                let idx = self.profiles.iter().position(|x| x.name == p.name).unwrap_or(0);
+                let idx = self
+                    .profiles
+                    .iter()
+                    .position(|x| x.name == p.name)
+                    .unwrap_or(0);
                 self.select(idx);
                 self.dirty = false;
                 match action {
@@ -367,7 +383,10 @@ impl eframe::App for App {
                     .show_ui(ui, |ui| {
                         let mut choose = None;
                         for (i, p) in self.profiles.iter().enumerate() {
-                            if ui.selectable_label(self.current == Some(i), &p.name).clicked() {
+                            if ui
+                                .selectable_label(self.current == Some(i), &p.name)
+                                .clicked()
+                            {
                                 choose = Some(i);
                             }
                         }
@@ -400,7 +419,11 @@ impl eframe::App for App {
                 if ui.button("Launch").clicked() {
                     action = Some(Action::Launch);
                 }
-                if ui.small_button("Revert").on_hover_text("Remove the generated agent and runtime directory").clicked() {
+                if ui
+                    .small_button("Revert")
+                    .on_hover_text("Remove the generated agent and runtime directory")
+                    .clicked()
+                {
                     action = Some(Action::Revert);
                 }
             });
@@ -413,23 +436,32 @@ impl eframe::App for App {
                     self.dirty = true;
                 }
                 ui.label("Model");
-                let mut model = self
-                    .cur()
-                    .and_then(|p| p.model.clone())
-                    .unwrap_or_default();
+                let mut model = self.cur().and_then(|p| p.model.clone()).unwrap_or_default();
                 if ui
-                    .add(egui::TextEdit::singleline(&mut model).hint_text("provider/model").desired_width(240.0))
+                    .add(
+                        egui::TextEdit::singleline(&mut model)
+                            .hint_text("provider/model")
+                            .desired_width(240.0),
+                    )
                     .changed()
                 {
                     if let Some(p) = self.cur_mut() {
-                        p.model = if model.trim().is_empty() { None } else { Some(model) };
+                        p.model = if model.trim().is_empty() {
+                            None
+                        } else {
+                            Some(model)
+                        };
                     }
                     self.dirty = true;
                 }
                 ui.label("Window");
                 let mut win = self.cur().map(|p| p.model_context).unwrap_or(128_000) as u64;
                 if ui
-                    .add(egui::DragValue::new(&mut win).range(4_000..=2_000_000).speed(1000))
+                    .add(
+                        egui::DragValue::new(&mut win)
+                            .range(4_000..=2_000_000)
+                            .speed(1000),
+                    )
                     .changed()
                 {
                     if let Some(p) = self.cur_mut() {
@@ -448,31 +480,38 @@ impl eframe::App for App {
             });
         });
 
-        egui::SidePanel::left("list").default_width(190.0).show(ctx, |ui| {
-            ui.label(RichText::new("Profiles").strong());
-            ui.separator();
-            let mut choose = None;
-            for (i, p) in self.profiles.iter().enumerate() {
-                let label = format!("{}\n{} skills · {} mcp", p.name, p.skills.len(), p.servers.len());
-                if ui
-                    .selectable_label(self.current == Some(i), label)
-                    .clicked()
-                {
-                    choose = Some(i);
+        egui::SidePanel::left("list")
+            .default_width(190.0)
+            .show(ctx, |ui| {
+                ui.label(RichText::new("Profiles").strong());
+                ui.separator();
+                let mut choose = None;
+                for (i, p) in self.profiles.iter().enumerate() {
+                    let label = format!(
+                        "{}\n{} skills · {} mcp",
+                        p.name,
+                        p.skills.len(),
+                        p.servers.len()
+                    );
+                    if ui
+                        .selectable_label(self.current == Some(i), label)
+                        .clicked()
+                    {
+                        choose = Some(i);
+                    }
                 }
-            }
-            if let Some(i) = choose {
-                self.select(i);
-            }
-            ui.add_space(8.0);
-            ui.separator();
-            ui.small(format!(
-                "Inventory: {} skills, {} servers\nScan root: {}",
-                self.inv.skills.len(),
-                self.inv.servers.len(),
-                self.cwd.display()
-            ));
-        });
+                if let Some(i) = choose {
+                    self.select(i);
+                }
+                ui.add_space(8.0);
+                ui.separator();
+                ui.small(format!(
+                    "Inventory: {} skills, {} servers\nScan root: {}",
+                    self.inv.skills.len(),
+                    self.inv.servers.len(),
+                    self.cwd.display()
+                ));
+            });
 
         egui::TopBottomPanel::bottom("bottom").show(ctx, |ui| {
             ui.add_space(4.0);
@@ -526,58 +565,63 @@ impl eframe::App for App {
                             .unwrap_or(0);
                         ui.label(format!("selected ≈ {} tokens", total));
                     });
-                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                        let inv = &self.inv;
-                        let Some(pi) = self.current else { return };
-                        let p = &mut self.profiles[pi];
-                        let filter = self.skill_filter.to_lowercase();
-                        let mut shown = 0;
-                        for s in &inv.skills {
-                            if !filter.is_empty()
-                                && !s.id.to_lowercase().contains(&filter)
-                                && !s.name.to_lowercase().contains(&filter)
-                            {
-                                continue;
-                            }
-                            if shown >= 400 {
-                                ui.label("... more (use the filter)");
-                                break;
-                            }
-                            shown += 1;
-                            ui.horizontal(|ui| {
-                                let mut on = p.skills.contains(&s.id);
-                                let cb = ui.checkbox(&mut on, "");
-                                if cb.changed() {
-                                    if on {
-                                        p.skills.push(s.id.clone());
-                                    } else {
-                                        p.skills.retain(|x| x != &s.id);
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            let inv = &self.inv;
+                            let Some(pi) = self.current else { return };
+                            let p = &mut self.profiles[pi];
+                            let filter = self.skill_filter.to_lowercase();
+                            let mut shown = 0;
+                            for s in &inv.skills {
+                                if !filter.is_empty()
+                                    && !s.id.to_lowercase().contains(&filter)
+                                    && !s.name.to_lowercase().contains(&filter)
+                                {
+                                    continue;
+                                }
+                                if shown >= 400 {
+                                    ui.label("... more (use the filter)");
+                                    break;
+                                }
+                                shown += 1;
+                                ui.horizontal(|ui| {
+                                    let mut on = p.skills.contains(&s.id);
+                                    let cb = ui.checkbox(&mut on, "");
+                                    if cb.changed() {
+                                        if on {
+                                            p.skills.push(s.id.clone());
+                                        } else {
+                                            p.skills.retain(|x| x != &s.id);
+                                        }
+                                        self.dirty = true;
                                     }
-                                    self.dirty = true;
-                                }
-                                let cost = if s.autoinvoke {
-                                    format!("{:>5}", s.tokens)
-                                } else {
-                                    "  hid".into()
-                                };
-                                ui.monospace(cost);
-                                ui.monospace(format!("{:<30}", s.id));
-                                ui.small(format!("[{}]", s.source));
-                                if s.globally_denied {
-                                    ui.small(
-                                        RichText::new("denied globally")
-                                            .color(Color32::from_rgb(225, 170, 60)),
-                                    );
-                                }
-                                let text = if s.description.chars().count() > 90 {
-                                    format!("{}…", s.description.chars().take(90).collect::<String>())
-                                } else {
-                                    s.description.clone()
-                                };
-                                ui.label(text).on_hover_text(&s.description);
-                            });
-                        }
-                    });
+                                    let cost = if s.autoinvoke {
+                                        format!("{:>5}", s.tokens)
+                                    } else {
+                                        "  hid".into()
+                                    };
+                                    ui.monospace(cost);
+                                    ui.monospace(format!("{:<30}", s.id));
+                                    ui.small(format!("[{}]", s.source));
+                                    if s.globally_denied {
+                                        ui.small(
+                                            RichText::new("denied globally")
+                                                .color(Color32::from_rgb(225, 170, 60)),
+                                        );
+                                    }
+                                    let text = if s.description.chars().count() > 90 {
+                                        format!(
+                                            "{}…",
+                                            s.description.chars().take(90).collect::<String>()
+                                        )
+                                    } else {
+                                        s.description.clone()
+                                    };
+                                    ui.label(text).on_hover_text(&s.description);
+                                });
+                            }
+                        });
                 }
                 Tab::Mcp => {
                     ui.horizontal(|ui| {
@@ -606,55 +650,61 @@ impl eframe::App for App {
                         }
                         ui.small("Unselected servers are disabled in the launched profile.");
                     });
-                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                        let inv = &self.inv;
-                        let Some(pi) = self.current else { return };
-                        let p = &mut self.profiles[pi];
-                        let filter = self.server_filter.to_lowercase();
-                        for s in &inv.servers {
-                            if !filter.is_empty() && !s.name.to_lowercase().contains(&filter) {
-                                continue;
-                            }
-                            ui.horizontal(|ui| {
-                                let mut on = p.servers.contains(&s.name);
-                                if ui.checkbox(&mut on, "").changed() {
-                                    if on {
-                                        p.servers.push(s.name.clone());
-                                        p.hard_off.retain(|x| x != &s.name);
-                                    } else {
-                                        p.servers.retain(|x| x != &s.name);
-                                        if !p.hard_off.contains(&s.name) {
-                                            p.hard_off.push(s.name.clone());
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            let inv = &self.inv;
+                            let Some(pi) = self.current else { return };
+                            let p = &mut self.profiles[pi];
+                            let filter = self.server_filter.to_lowercase();
+                            for s in &inv.servers {
+                                if !filter.is_empty() && !s.name.to_lowercase().contains(&filter) {
+                                    continue;
+                                }
+                                ui.horizontal(|ui| {
+                                    let mut on = p.servers.contains(&s.name);
+                                    if ui.checkbox(&mut on, "").changed() {
+                                        if on {
+                                            p.servers.push(s.name.clone());
+                                            p.hard_off.retain(|x| x != &s.name);
+                                        } else {
+                                            p.servers.retain(|x| x != &s.name);
+                                            if !p.hard_off.contains(&s.name) {
+                                                p.hard_off.push(s.name.clone());
+                                            }
                                         }
+                                        self.dirty = true;
                                     }
-                                    self.dirty = true;
-                                }
-                                ui.monospace(format!("{:<22}", s.name));
-                                ui.small(format!("[{}]", s.kind));
-                                let cost = if s.measured {
-                                    format!("{:>5}t", s.tokens)
-                                } else {
-                                    format!("~{:>4}t", s.tokens)
-                                };
-                                ui.monospace(cost).on_hover_text(if s.measured {
-                                    "measured from the server's initialize response"
-                                } else {
-                                    "estimate — click Measure"
+                                    ui.monospace(format!("{:<22}", s.name));
+                                    ui.small(format!("[{}]", s.kind));
+                                    let cost = if s.measured {
+                                        format!("{:>5}t", s.tokens)
+                                    } else {
+                                        format!("~{:>4}t", s.tokens)
+                                    };
+                                    ui.monospace(cost).on_hover_text(if s.measured {
+                                        "measured from the server's initialize response"
+                                    } else {
+                                        "estimate — click Measure"
+                                    });
+                                    if s.disabled {
+                                        ui.small(
+                                            RichText::new("globally off").color(Color32::GRAY),
+                                        );
+                                    }
+                                    ui.label(&s.target).on_hover_text(&s.target);
                                 });
-                                if s.disabled {
-                                    ui.small(RichText::new("globally off").color(Color32::GRAY));
-                                }
-                                ui.label(&s.target).on_hover_text(&s.target);
-                            });
-                        }
-                    });
+                            }
+                        });
                 }
                 Tab::Instructions => {
                     ui.label("Files merged into every request for this project:");
                     for f in &self.inv.instruction_files {
                         ui.monospace(format!(
                             "{:>6}  {}",
-                            ocstudio_core::approx_tokens(&std::fs::read_to_string(f).unwrap_or_default()),
+                            ocstudio_core::approx_tokens(
+                                &std::fs::read_to_string(f).unwrap_or_default()
+                            ),
                             f.display()
                         ));
                     }
@@ -683,7 +733,11 @@ impl eframe::App for App {
                     let mut new = String::new();
                     ui.horizontal(|ui| {
                         if ui
-                            .add(egui::TextEdit::singleline(&mut new).hint_text("~/notes/rules.md").desired_width(360.0))
+                            .add(
+                                egui::TextEdit::singleline(&mut new)
+                                    .hint_text("~/notes/rules.md")
+                                    .desired_width(360.0),
+                            )
                             .lost_focus()
                             && !new.is_empty()
                         {
@@ -694,21 +748,25 @@ impl eframe::App for App {
                 }
                 Tab::Findings => {
                     let findings = doctor(&self.inv, self.cur());
-                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                        for f in findings {
-                            let (tag, color) = match f.level {
-                                Level::Info => ("info", Color32::GRAY),
-                                Level::Warn => ("warn", Color32::from_rgb(225, 170, 60)),
-                                Level::Critical => ("CRIT", Color32::from_rgb(220, 80, 80)),
-                            };
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new(format!("[{tag}]")).color(color).strong());
-                                ui.label(RichText::new(f.title).strong());
-                            });
-                            ui.label(f.detail);
-                            ui.add_space(6.0);
-                        }
-                    });
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for f in findings {
+                                let (tag, color) = match f.level {
+                                    Level::Info => ("info", Color32::GRAY),
+                                    Level::Warn => ("warn", Color32::from_rgb(225, 170, 60)),
+                                    Level::Critical => ("CRIT", Color32::from_rgb(220, 80, 80)),
+                                };
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("[{tag}]")).color(color).strong(),
+                                    );
+                                    ui.label(RichText::new(f.title).strong());
+                                });
+                                ui.label(f.detail);
+                                ui.add_space(6.0);
+                            }
+                        });
                 }
             }
         });

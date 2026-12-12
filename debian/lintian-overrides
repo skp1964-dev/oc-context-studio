@@ -1,0 +1,5 @@
+# serde_yaml statically links libyaml. The package is a self-contained binary
+# release built from a Rust workspace, not an upload to the Debian archive, so
+# the embedded copy is intentional.
+oc-context-studio binary: embedded-library libyaml [usr/bin/ocs]
+oc-context-studio binary: embedded-library libyaml [usr/bin/ocstudio]

@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: fmt / clippy / test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libx11-dev libxkbcommon-dev libwayland-dev \
+            libxi-dev libxcursor-dev libxrandr-dev libgl1-mesa-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace --locked
+
+      - name: Build (release)
+        run: cargo build --workspace --release --locked
+
+      - name: Smoke test
+        run: |
+          ./target/release/ocs --help > /dev/null
+          ./target/release/ocstudio --help | grep -q usage
+
+  deb:
+    name: Debian package
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Packaging and GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential dpkg-dev debhelper devscripts \
+            pkg-config libx11-dev libxkbcommon-dev libwayland-dev \
+            libxi-dev libxcursor-dev libxrandr-dev libgl1-mesa-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # -d: the Rust toolchain comes from rustup, not the distribution packages,
+      # so the Build-Depends check would reject the apt rustc/cargo versions.
+      - name: Build .deb
+        run: dpkg-buildpackage -us -uc -b -d
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p dist
+          mv ../oc-context-studio_*_amd64.deb \
+             ../oc-context-studio_*_amd64.buildinfo \
+             ../oc-context-studio_*_amd64.changes dist/
+          ls -lh dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: debian-package
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14

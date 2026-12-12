@@ -1,0 +1,31 @@
+.TH OCSTUDIO 1 "2026-12-12" "oc-context-studio 0.1.0" "User Commands"
+.SH NAME
+ocstudio \- graphical OpenCode context profile manager
+.SH SYNOPSIS
+.B ocstudio
+.RB [ \-\-profile
+.IR NAME ]
+.RB [ \-\-tab
+.IR skills|mcp|instructions|findings ]
+.SH DESCRIPTION
+.B ocstudio
+shows the skills, MCP servers and instruction files that OpenCode would load,
+with their token cost, and edits profiles interactively. A budget bar compares
+the fixed prompt with the selected model's context window.
+.PP
+The GUI runs MCP measurements in the background. It writes the same files as
+.BR ocs (1),
+so profiles are interchangeable between the two.
+.SH OPTIONS
+.TP
+.BI \-\-profile " NAME"
+Select a profile at startup.
+.TP
+.BI \-\-tab " TAB"
+Open the Skills, MCP servers, Instructions or Findings tab.
+.TP
+.B \-\-help
+Print usage.
+.SH SEE ALSO
+.BR ocs (1),
+.I https://github.com/skp1964-dev/oc-context-studio

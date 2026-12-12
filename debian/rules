@@ -1,0 +1,35 @@
+#!/usr/bin/make -f
+#
+# Native Debian package for oc-context-studio.
+# Requires a Rust toolchain in PATH. If cargo/rustc come from rustup rather than
+# the distribution packages, build with: dpkg-buildpackage -us -uc -b -d
+
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+export CARGO_TERM_COLOR = always
+
+%:
+	dh $@
+
+override_dh_auto_configure:
+	# Cargo reads Cargo.toml; nothing to configure.
+
+override_dh_auto_build:
+	cargo build --release --locked --workspace
+
+override_dh_auto_test:
+	cargo test --workspace --locked
+
+override_dh_auto_install:
+	install -Dm755 target/release/ocs debian/oc-context-studio/usr/bin/ocs
+	install -Dm755 target/release/ocstudio debian/oc-context-studio/usr/bin/ocstudio
+	install -d debian/oc-context-studio/usr/share/applications
+	sed 's|@EXEC@|/usr/bin/ocstudio|' packaging/ocstudio.desktop.in \
+		> debian/oc-context-studio/usr/share/applications/ocstudio.desktop
+	install -Dm644 packaging/ocstudio.svg \
+		debian/oc-context-studio/usr/share/icons/hicolor/scalable/apps/ocstudio.svg
+
+override_dh_auto_clean:
+	cargo clean || true
+
+override_dh_dwz:
+	# Rust binaries have no DWARF that benefits from dwz; skip the slow pass.

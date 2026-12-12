@@ -20,8 +20,7 @@ pub fn doctor(inv: &Inventory, profile: Option<&Profile>) -> Vec<Finding> {
     let mut out = Vec::new();
     let enabled: Vec<&crate::inventory::Server> =
         inv.servers.iter().filter(|s| !s.disabled).collect();
-    let legacy: Vec<&crate::inventory::Server> =
-        inv.servers.iter().filter(|s| s.legacy).collect();
+    let legacy: Vec<&crate::inventory::Server> = inv.servers.iter().filter(|s| s.legacy).collect();
 
     if !legacy.is_empty() {
         out.push(Finding {
@@ -30,7 +29,11 @@ pub fn doctor(inv: &Inventory, profile: Option<&Profile>) -> Vec<Finding> {
             detail: format!(
                 "{} server(s) are declared at mcp level instead of mcp.servers: {}",
                 legacy.len(),
-                legacy.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")
+                legacy
+                    .iter()
+                    .map(|s| s.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
         });
     }
@@ -132,7 +135,11 @@ pub fn doctor(inv: &Inventory, profile: Option<&Profile>) -> Vec<Finding> {
             b.window
         );
         out.push(Finding {
-            level: if b.percent > 0.6 { Level::Critical } else { Level::Info },
+            level: if b.percent > 0.6 {
+                Level::Critical
+            } else {
+                Level::Info
+            },
             title: "Profile budget".into(),
             detail: msg,
         });

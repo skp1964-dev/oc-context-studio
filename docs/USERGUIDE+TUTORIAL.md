@@ -11,6 +11,17 @@ each one costs in tokens, and launch or switch with one action.
 
 ## 1. Install
 
+From the latest GitHub release:
+
+```sh
+# Debian / Ubuntu: installs /usr/bin/ocs, /usr/bin/ocstudio, desktop file, man pages
+sudo apt install ./oc-context-studio_<version>_amd64.deb
+
+# portable tarball
+tar xzf oc-context-studio-<version>-linux-x86_64.tar.gz
+install -m755 oc-context-studio-<version>-linux-x86_64/{ocs,ocstudio} ~/.local/bin/
+```
+
 From this repository:
 
 ```sh
@@ -20,9 +31,9 @@ make install-desktop         # menu entry + icon
 make install-autostart       # also start the GUI on login (optional)
 ```
 
-Requirements: Rust 1.80+, and for the GUI the usual X11/Wayland + OpenGL
+Requirements: Rust 1.81+, and for the GUI the usual X11/Wayland + OpenGL
 libraries. The CLI has no GUI dependencies. MCP measurement of remote servers
-uses `curl`.
+uses `curl`. Packaging and releases are covered in `docs/PACKAGING.md`.
 
 Remove autostart later with `make uninstall-autostart`.
 

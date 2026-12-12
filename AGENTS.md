@@ -11,11 +11,24 @@ before changing the CLI or UI surface.
 
 ```sh
 cargo build --release          # binaries: target/release/{ocs,ocstudio}
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test                     # core unit tests
 ./target/release/ocs scan      # smoke test against the real machine
 make install                   # ~/.local/bin
 make install-desktop           # menu entry + icon
 ```
+
+Debian package and release assets:
+
+```sh
+dpkg-buildpackage -us -uc -b -d   # .deb in the parent directory
+dpkg-buildpackage -us -uc -S -d   # Debian source package
+```
+
+CI and the tag-driven release live in `.github/workflows/`. The version in
+`Cargo.toml` and `debian/changelog` must match the release tag (`vX.Y.Z`);
+`docs/PACKAGING.md` documents the full procedure.
 
 Isolate state while experimenting:
 
@@ -45,8 +58,7 @@ docs/                          DESIGN.md, USERGUIDE+TUTORIAL.md
 
 1. **Permission order** is deny-first, allow-last: broad `skill *` deny, per-skill
    allows, broad `*_*` MCP deny, per-server `<name>_*` allows. OpenCode uses
-   last-match-wins.
-2. **MCP tool permission names** are `<server>_<tool>` (normalised by OpenCode).
+   last-match-wins.2. **MCP tool permission names** are `<server>_<tool>` (normalised by OpenCode).
    Never assume the raw tool name.
 3. **Generated files are prefixed `ocstudio-`** and live in
    `~/.config/opencode/agents/` or `~/.config/ocstudio/runtime/`. The app must
@@ -111,6 +123,23 @@ screenshot if layout changed.
 - Human output is plain text; `--json` mirrors the serialised structs.
 - Token numbers use `approx_tokens` (ceil chars/4); do not invent another formula.
 - GUI text stays short; row descriptions are truncated, full text in tooltips.
+
+## Packaging and releases
+
+- `debian/` is a **native 3.0** package built with debhelper 13; `debian/rules`
+  calls cargo directly and installs both binaries, the desktop file, icon and
+  man pages.
+- One version, three places: `Cargo.toml`, `debian/changelog`, and the `v*` tag.
+  The release workflow fails if they disagree.
+- CI (`.github/workflows/ci.yml`) gates on fmt, clippy `-D warnings`, tests, a
+  release build and a CLI/GUI smoke test, then builds the `.deb` artifact.
+- Releases (`.github/workflows/release.yml`) run on `v*` tags (or manual
+  dispatch with a tag) and publish: portable tarball, plain source tarball,
+  `.deb`, Debian `.dsc`/`.tar.xz`, provenance files and `SHA256SUMS.txt`.
+- Use `dpkg-buildpackage -us -uc -b -d` locally when cargo comes from rustup;
+  `-d` skips the apt Build-Depends check. Drop it when using distro packages.
+- `dpkg-buildpackage -S` archives the whole tree. Stage binaries outside it and
+  `cargo clean` first, or the source package grows by hundreds of MB.
 
 ## Traps
 

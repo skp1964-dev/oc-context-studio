@@ -70,7 +70,8 @@ fn runtime_config(profile: &Profile, inv: &Inventory) -> serde_json::Value {
     let mut servers = serde_json::Map::new();
     for server in &inv.servers {
         let mut cfg = server.config.clone();
-        let off = profile.hard_off.contains(&server.name) || !profile.servers.contains(&server.name);
+        let off =
+            profile.hard_off.contains(&server.name) || !profile.servers.contains(&server.name);
         cfg["disabled"] = json!(off);
         servers.insert(server.name.clone(), cfg);
     }
@@ -116,7 +117,8 @@ pub fn write_runtime(profile: &Profile, inv: &Inventory) -> Result<PathBuf> {
     let cfg = runtime_config(profile, inv);
     fs::write(&cfg_path, serde_json::to_string_pretty(&cfg)?)?;
     fs::write(
-        dir.join("agents").join(format!("{}.md", profile.agent_id())),
+        dir.join("agents")
+            .join(format!("{}.md", profile.agent_id())),
         agent_markdown(profile)?,
     )?;
     Ok(cfg_path)
@@ -143,7 +145,12 @@ fn opencode_bin() -> String {
     std::env::var("OPENCODE_BIN").unwrap_or_else(|_| "opencode".to_string())
 }
 
-pub fn launch(profile: &Profile, inv: &Inventory, args: &[String], wait: bool) -> Result<Option<Child>> {
+pub fn launch(
+    profile: &Profile,
+    inv: &Inventory,
+    args: &[String],
+    wait: bool,
+) -> Result<Option<Child>> {
     let cfg = write_runtime(profile, inv)?;
     let dir = cfg.parent().context("runtime dir")?;
     let mut cmd = Command::new(opencode_bin());
@@ -173,5 +180,8 @@ pub fn open_path(path: &Path) -> Result<()> {
 }
 
 pub fn studio_paths() -> (PathBuf, PathBuf) {
-    (studio_root().join("profiles"), studio_root().join("runtime"))
+    (
+        studio_root().join("profiles"),
+        studio_root().join("runtime"),
+    )
 }

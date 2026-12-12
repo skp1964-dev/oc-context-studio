@@ -1,0 +1,9 @@
+oc-context-studio (0.1.0) unstable; urgency=medium
+
+  * Initial release.
+  * Skill/MCP/instruction inventory with token estimates.
+  * Profiles applied as permission rules or an isolated runtime config.
+  * MCP instruction measurement over stdio and HTTP.
+  * ocs CLI and ocstudio GUI.
+
+ -- skp1964-dev <294555602+skp1964-dev@users.noreply.github.com>  Sat, 12 Dec 2026 22:20:00 +0000

@@ -1,0 +1,148 @@
+# Packaging and releases
+
+Releases are built entirely by GitHub Actions from a tag. Nothing is uploaded
+from a developer machine.
+
+## What a release contains
+
+| Asset | Built by | Notes |
+|---|---|---|
+| `oc-context-studio_<version>_amd64.deb` | `dpkg-buildpackage -b` | Debian binary package |
+| `oc-context-studio_<version>.dsc` + `.tar.xz` | `dpkg-buildpackage -S` | Debian **source** package (native `3.0`) |
+| `oc-context-studio_<version>_amd64.{buildinfo,changes}` | dpkg | binary provenance |
+| `oc-context-studio_<version>_source.{buildinfo,changes}` | dpkg | source provenance |
+| `oc-context-studio-<version>-linux-x86_64.tar.gz` | `cargo build --release` | portable binaries + docs + desktop file |
+| `oc-context-studio-<version>-source.tar.gz` | `git archive` | plain source archive |
+| `SHA256SUMS.txt` | `sha256sum` | checksums for everything above |
+
+## Debian package
+
+The `debian/` directory is a native `3.0` package built with debhelper 13:
+
+```
+debian/control                 build and runtime dependencies
+debian/rules                   cargo build/test, install binaries, desktop, icon
+debian/changelog               version 0.1.0, distribution unstable
+debian/copyright               DEP-5, MIT
+debian/source/format           3.0 (native)
+debian/*.manpages, *.1         man pages for ocs and ocstudio
+debian/lintian-overrides       embedded libyaml (static Rust binary)
+```
+
+The package installs:
+
+```
+/usr/bin/ocs
+/usr/bin/ocstudio
+/usr/share/applications/ocstudio.desktop
+/usr/share/icons/hicolor/scalable/apps/ocstudio.svg
+/usr/share/man/man1/{ocs,ocstudio}.1.gz
+```
+
+### Build locally
+
+```sh
+# binary package (needs a Rust toolchain; -d skips the apt rustc/cargo check)
+dpkg-buildpackage -us -uc -b -d
+
+# source package
+dpkg-buildpackage -us -uc -S -d
+```
+
+Outputs land in the parent directory (`~/Projects/` for this checkout).
+
+If `cargo` and `rustc` are installed as distribution packages, drop `-d`.
+The `-d` is only needed when the toolchain comes from rustup, because
+`dpkg-checkbuilddeps` would otherwise reject the (older) archive versions.
+
+Install the result:
+
+```sh
+sudo apt install ./oc-context-studio_0.1.0_amd64.deb
+```
+
+The package is `Architecture: any`. CI publishes `amd64`; building the same
+tree on arm64 produces an arm64 package.
+
+## CI (`.github/workflows/ci.yml`)
+
+Runs on pushes to `main`, on pull requests, and manually:
+
+1. install GUI build dependencies;
+2. `cargo fmt --all -- --check`;
+3. `cargo clippy --workspace --all-targets --locked -- -D warnings`;
+4. `cargo test --workspace --locked`;
+5. `cargo build --workspace --release --locked`;
+6. smoke-test `ocs --help` and `ocstudio --help`;
+7. build the `.deb` and upload it as the `debian-package` artifact (kept 14
+   days).
+
+## Release (`.github/workflows/release.yml`)
+
+Triggered by a tag matching `v*`, or by manual dispatch with an existing tag.
+
+1. checks out the tag;
+2. verifies `tag == Cargo.toml version == debian/changelog version`;
+3. builds the workspace;
+4. stages the portable tarball;
+5. builds the binary and source Debian packages;
+6. assembles source archives and `SHA256SUMS.txt`;
+7. creates the GitHub release with generated notes and uploads every asset.
+
+The workflow needs `contents: write`, which is declared inline. No other secrets
+are required (`github.token` is used).
+
+## Versioning
+
+Two files must agree with the tag:
+
+- `Cargo.toml` → `[workspace.package] version`
+- `debian/changelog` → `oc-context-studio (<version>) unstable; urgency=medium`
+
+Release procedure:
+
+```sh
+# 1. bump
+sed -i 's/^version = "0.1.0"/version = "0.2.0"/' Cargo.toml
+dch -v 0.2.0 "Describe the change"        # or edit debian/changelog by hand
+cargo build --release --locked            # refresh Cargo.lock
+
+# 2. verify locally
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+dpkg-buildpackage -us -uc -b -d
+
+# 3. publish
+git add -A
+git commit -m "release: v0.2.0"
+git tag v0.2.0
+git push origin main --tags
+```
+
+For a native package the changelog version has **no Debian revision** (`0.2.0`,
+not `0.2.0-1`). If you move to a non-native format later, switch
+`debian/source/format` and add an orig tarball step to the release workflow.
+
+## Manual release
+
+If a tag was pushed without the workflow, or the run failed:
+
+```sh
+gh workflow run release.yml -f tag=v0.1.0
+gh run watch
+```
+
+`--verify-tag` in the publish step means the tag must already exist; the
+workflow never creates tags.
+
+## Notes
+
+- `debian/rules` runs `cargo clean` between builds; the release workflow stages
+  binaries outside the source tree first, so cleaning cannot lose assets.
+- The Debian source tarball is clean: `target/`, `dist/` and `.git/` are absent.
+- `debian/lintian-overrides` documents the one intentional deviation
+  (statically linked libyaml through `serde_yaml`). This is a self-contained
+  binary release, not a Debian archive upload; replacing the YAML parser is the
+  only way to remove the embedded copy.
+- The GUI requires an OpenGL capable session; the CLI is headless.

@@ -1,5 +1,8 @@
 # OC Context Studio
 
+[![CI](https://github.com/skp1964-dev/oc-context-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/skp1964-dev/oc-context-studio/actions/workflows/ci.yml)
+[![Release](https://github.com/skp1964-dev/oc-context-studio/actions/workflows/release.yml/badge.svg)](https://github.com/skp1964-dev/oc-context-studio/actions/workflows/release.yml)
+
 Profile manager for OpenCode's **context budget**: choose which skills and MCP
 servers a session may see, see what that costs in tokens, and switch without
 rewriting your global config by hand.
@@ -38,15 +41,31 @@ ocstudio   GUI: profile editor, inventory, budget meter, one-click launch
 - **Doctor** flags V1 `enabled` fields, large catalogs, compatibility imports,
   duplicate IDs, long descriptions and a fixed prompt that cannot fit 32k.
 
-## Build
+## Install
+
+From the [latest release](https://github.com/skp1964-dev/oc-context-studio/releases):
+
+```sh
+# Debian / Ubuntu
+sudo apt install ./oc-context-studio_<version>_amd64.deb
+
+# portable tarball
+tar xzf oc-context-studio-<version>-linux-x86_64.tar.gz
+install -m755 oc-context-studio-<version>-linux-x86_64/{ocs,ocstudio} ~/.local/bin/
+```
+
+From source:
 
 ```sh
 cargo build --release
 make install          # ocs + ocstudio into ~/.local/bin
+make install-desktop  # menu entry + icon
 ```
 
 Requires Rust, and for the GUI the usual X11/Wayland + OpenGL dev libraries
 (`libx11`, `libxkbcommon`, `libgl`). The core and CLI have no GUI dependencies.
+Debian packaging and the release process are documented in
+[`docs/PACKAGING.md`](docs/PACKAGING.md).
 
 ## Quick start
 
@@ -138,6 +157,7 @@ Broad denies first, allows last (last match wins). The plan separates:
 
 - [`docs/DESIGN.md`](docs/DESIGN.md) — architecture, OpenCode mechanics, failure modes.
 - [`docs/USERGUIDE+TUTORIAL.md`](docs/USERGUIDE+TUTORIAL.md) — install, tutorials, CLI reference.
+- [`docs/PACKAGING.md`](docs/PACKAGING.md) — Debian package, CI and releases.
 - [`AGENTS.md`](AGENTS.md) — build/test notes and invariants for coding agents.
 
 ## Desktop

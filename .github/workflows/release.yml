@@ -1,0 +1,124 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to release (vX.Y.Z)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential dpkg-dev debhelper devscripts \
+            pkg-config libx11-dev libxkbcommon-dev libwayland-dev \
+            libxi-dev libxcursor-dev libxrandr-dev libgl1-mesa-dev
+
+      - name: Validate version against the tag
+        id: vars
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          case "$TAG" in
+            v*) ;;
+            *) echo "tag must start with v: $TAG" >&2; exit 1 ;;
+          esac
+          VERSION="${TAG#v}"
+          CARGO_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          DEB_VERSION=$(dpkg-parsechangelog -S Version)
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          test "$VERSION" = "$CARGO_VERSION" || {
+            echo "tag $TAG does not match Cargo version $CARGO_VERSION" >&2; exit 1; }
+          test "$VERSION" = "$DEB_VERSION" || {
+            echo "tag $TAG does not match debian/changelog $DEB_VERSION" >&2; exit 1; }
+          echo "release $TAG ($VERSION)"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build binaries
+        run: cargo build --release --locked --workspace
+
+      - name: Stage portable tarball
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.vars.outputs.version }}"
+          NAME="oc-context-studio-$VERSION-linux-x86_64"
+          STAGE="$RUNNER_TEMP/$NAME"
+          mkdir -p "$STAGE"
+          install -m755 target/release/ocs "$STAGE/ocs"
+          install -m755 target/release/ocstudio "$STAGE/ocstudio"
+          cp README.md LICENSE AGENTS.md "$STAGE/"
+          cp -r docs "$STAGE/docs"
+          sed 's|@EXEC@|ocstudio|' packaging/ocstudio.desktop.in > "$STAGE/ocstudio.desktop"
+          cp packaging/ocstudio.svg "$STAGE/ocstudio.svg"
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/$NAME.tar.gz" "$NAME"
+          echo "STAGE=$STAGE" >> "$GITHUB_ENV"
+          echo "TARBALL=$RUNNER_TEMP/$NAME.tar.gz" >> "$GITHUB_ENV"
+
+      - name: Build .deb
+        run: dpkg-buildpackage -us -uc -b -d
+
+      - name: Build Debian source package
+        run: |
+          set -euo pipefail
+          cargo clean
+          dpkg-buildpackage -us -uc -S -d
+
+      - name: Assemble release assets
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.vars.outputs.version }}"
+          mkdir -p dist
+          git archive --format=tar.gz \
+            --prefix="oc-context-studio-$VERSION/" \
+            -o "dist/oc-context-studio-$VERSION-source.tar.gz" HEAD
+          mv "$TARBALL" dist/
+          mv ../oc-context-studio_"$VERSION"_amd64.deb \
+             ../oc-context-studio_"$VERSION"_amd64.buildinfo \
+             ../oc-context-studio_"$VERSION"_amd64.changes \
+             ../oc-context-studio_"$VERSION"_source.buildinfo \
+             ../oc-context-studio_"$VERSION"_source.changes \
+             ../oc-context-studio_"$VERSION".dsc \
+             ../oc-context-studio_"$VERSION".tar.xz dist/
+          ( cd dist && sha256sum -- * > SHA256SUMS.txt )
+          ls -lh dist
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.vars.outputs.tag }}"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* \
+              --verify-tag \
+              --title "$TAG" \
+              --generate-notes
+          fi

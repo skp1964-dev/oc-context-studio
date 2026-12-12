@@ -1,0 +1,45 @@
+Source: oc-context-studio
+Section: devel
+Priority: optional
+Maintainer: skp1964-dev <294555602+skp1964-dev@users.noreply.github.com>
+Build-Depends:
+ cargo,
+ rustc,
+ debhelper-compat (= 13),
+ pkg-config,
+ libx11-dev,
+ libxkbcommon-dev,
+ libwayland-dev,
+ libxi-dev,
+ libxcursor-dev,
+ libxrandr-dev,
+ libgl1-mesa-dev
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+Homepage: https://github.com/skp1964-dev/oc-context-studio
+Vcs-Git: https://github.com/skp1964-dev/oc-context-studio.git
+Vcs-Browser: https://github.com/skp1964-dev/oc-context-studio
+
+Package: oc-context-studio
+Architecture: any
+Depends:
+ ${shlibs:Depends},
+ ${misc:Depends},
+ curl,
+ libx11-6,
+ libxkbcommon0,
+ libwayland-client0,
+ libgl1
+Description: context profile manager for OpenCode
+ OC Context Studio keeps OpenCode's fixed prompt small and task-shaped.
+ It scans the skill catalog, MCP servers and instruction files, shows the
+ token cost of each, and lets you define profiles that hide everything the
+ current task does not need.
+ .
+ Profiles can be applied as a normal OpenCode agent (instant, per session)
+ or launched with an isolated configuration directory and a private server
+ (no context cost and no connections for unselected servers).
+ .
+ The package contains:
+  * ocs - CLI for scanning, measuring, budgeting, applying and launching
+  * ocstudio - desktop GUI with a live token budget

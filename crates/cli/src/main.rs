@@ -5,7 +5,11 @@ use ocstudio_core::{apply, inventory, profile, Inventory, Profile};
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(name = "ocs", version, about = "OC Context Studio CLI: profile OpenCode's context")]
+#[command(
+    name = "ocs",
+    version,
+    about = "OC Context Studio CLI: profile OpenCode's context"
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -148,7 +152,13 @@ fn run() -> Result<()> {
                 println!("[{tag}] {}\n       {}", f.title, f.detail);
             }
         }
-        Cmd::Measure { all, server, timeout, json, cwd } => {
+        Cmd::Measure {
+            all,
+            server,
+            timeout,
+            json,
+            cwd,
+        } => {
             let i = inv(cwd)?;
             let picked: Vec<&inventory::Server> = i
                 .servers
@@ -167,14 +177,16 @@ fn run() -> Result<()> {
                     timeout
                 );
             }
-            let (_, fresh) =
-                ocstudio_core::measure::measure_and_store(&picked, std::time::Duration::from_secs(timeout));
+            let (_, fresh) = ocstudio_core::measure::measure_and_store(
+                &picked,
+                std::time::Duration::from_secs(timeout),
+            );
             if json {
                 println!("{}", serde_json::to_string_pretty(&fresh)?);
             } else {
                 let mut rows = fresh;
                 rows.sort_by_key(|(_, m)| std::cmp::Reverse(m.tokens));
-                println!("{:<22} {:>6} {:>7}  {}", "server", "tokens", "chars", "status");
+                println!("{:<22} {:>6} {:>7}  status", "server", "tokens", "chars");
                 for (name, m) in rows {
                     match m.error {
                         Some(e) => println!("{name:<22} {:>6} {:>7}  error: {e}", "-", "-"),
@@ -186,8 +198,14 @@ fn run() -> Result<()> {
         Cmd::Profile { cmd } => match cmd {
             ProfileCmd::List => {
                 for p in profile::list_profiles()? {
-                    println!("{:<20} skills={:<4} servers={:<3} window={:<7} {}",
-                        p.name, p.skills.len(), p.servers.len(), p.model_context, p.description);
+                    println!(
+                        "{:<20} skills={:<4} servers={:<3} window={:<7} {}",
+                        p.name,
+                        p.skills.len(),
+                        p.servers.len(),
+                        p.model_context,
+                        p.description
+                    );
                 }
             }
             ProfileCmd::New(a) => {
@@ -253,7 +271,12 @@ fn run() -> Result<()> {
                 }
                 profile::save(&p)?;
                 apply::apply(&p, &i)?;
-                println!("updated {} (skills={} servers={})", p.name, p.skills.len(), p.servers.len());
+                println!(
+                    "updated {} (skills={} servers={})",
+                    p.name,
+                    p.skills.len(),
+                    p.servers.len()
+                );
             }
         },
         Cmd::Budget { name, json, cwd } => {
@@ -272,7 +295,10 @@ fn run() -> Result<()> {
             let r = apply::apply(&p, &i)?;
             println!("agent:   {}", r.agent_file.display());
             println!("runtime: {}", r.runtime_dir.display());
-            println!("skills:  {}  servers: {}  disabled: {}", r.skills, r.servers, r.disabled_servers);
+            println!(
+                "skills:  {}  servers: {}  disabled: {}",
+                r.skills, r.servers, r.disabled_servers
+            );
             println!("launch:  ocs launch {name}");
         }
         Cmd::Launch { name, args } => {
@@ -290,15 +316,44 @@ fn run() -> Result<()> {
 }
 
 fn print_scan(i: &Inventory) {
-    let advertised = i.skills.iter().filter(|s| s.autoinvoke && !s.globally_denied).count();
-    println!("skills: {} ({} advertised, {} denied globally)", i.skills.len(), advertised, i.skills.iter().filter(|s| s.globally_denied).count());
+    let advertised = i
+        .skills
+        .iter()
+        .filter(|s| s.autoinvoke && !s.globally_denied)
+        .count();
+    println!(
+        "skills: {} ({} advertised, {} denied globally)",
+        i.skills.len(),
+        advertised,
+        i.skills.iter().filter(|s| s.globally_denied).count()
+    );
     println!(
         "  catalog tokens: ~{} (visible)",
-        i.skills.iter().filter(|s| !s.globally_denied).map(|s| s.tokens).sum::<usize>()
+        i.skills
+            .iter()
+            .filter(|s| !s.globally_denied)
+            .map(|s| s.tokens)
+            .sum::<usize>()
     );
-    println!("  roots: {}", i.roots.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "));
-    println!("mcp servers: {} ({} enabled, {} measured)", i.servers.len(), i.servers.iter().filter(|s| !s.disabled).count(), i.servers.iter().filter(|s| s.measured).count());
-    println!("instructions: ~{} tokens ({} files)", i.instruction_tokens, i.instruction_files.len());
+    println!(
+        "  roots: {}",
+        i.roots
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    println!(
+        "mcp servers: {} ({} enabled, {} measured)",
+        i.servers.len(),
+        i.servers.iter().filter(|s| !s.disabled).count(),
+        i.servers.iter().filter(|s| s.measured).count()
+    );
+    println!(
+        "instructions: ~{} tokens ({} files)",
+        i.instruction_tokens,
+        i.instruction_files.len()
+    );
     println!();
     println!("heaviest skills:");
     let mut s: Vec<_> = i.skills.iter().collect();
@@ -317,7 +372,11 @@ fn print_scan(i: &Inventory) {
 fn print_budget(p: &Profile, b: &ocstudio_core::Budget) {
     println!("profile: {}  (window {})", p.name, b.window);
     println!("  base          {:>7}", b.base);
-    println!("  skills        {:>7}  ({} selected)", b.skills, p.skills.len());
+    println!(
+        "  skills        {:>7}  ({} selected)",
+        b.skills,
+        p.skills.len()
+    );
     let servers = p.servers.iter().filter(|n| !p.hard_off.contains(n)).count();
     println!("  mcp           {:>7}  ({} selected)", b.mcp, servers);
     println!("  instructions  {:>7}", b.instructions);

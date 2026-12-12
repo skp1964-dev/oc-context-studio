@@ -1,6 +1,4 @@
-use crate::inventory::{
-    approx_tokens, studio_root, Inventory, Server, Skill,
-};
+use crate::inventory::{approx_tokens, studio_root, Inventory, Server, Skill};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -241,13 +239,14 @@ pub fn list_profiles() -> Result<Vec<Profile>> {
             }
         }
     }
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_key(|a| a.name.to_lowercase());
     Ok(out)
 }
 
 pub fn load(name: &str) -> Result<Profile> {
     let p = profile_path(name);
-    let text = fs::read_to_string(&p).with_context(|| format!("profile '{name}' not found at {}", p.display()))?;
+    let text = fs::read_to_string(&p)
+        .with_context(|| format!("profile '{name}' not found at {}", p.display()))?;
     Ok(serde_json::from_str(&text)?)
 }
 
