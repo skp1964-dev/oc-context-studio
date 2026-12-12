@@ -282,11 +282,11 @@ impl App {
 
         let combo = egui::ComboBox::from_id_salt("model-picker")
             .selected_text(RichText::new(shown).monospace())
-            .width(260.0)
-            .height(380.0)
+            .width(280.0)
+            .height(620.0)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show_ui(ui, |ui| {
-                ui.set_min_width(450.0);
+                ui.set_min_width(560.0);
                 ui.label(RichText::new("Provider / model").small().strong())
                     .on_hover_text(
                         "Free text. Any provider/model OpenCode accepts can be typed, even \
@@ -296,7 +296,7 @@ impl App {
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut draft)
                         .hint_text("provider/model")
-                        .desired_width(430.0),
+                        .desired_width(540.0),
                 );
                 if resp.changed() {
                     typed = Some(draft.clone());
@@ -354,23 +354,35 @@ impl App {
                 });
                 let needle = filter.trim().to_lowercase();
                 let mut shown_count = 0usize;
-                for m in &self.models {
-                    if !needle.is_empty() && !m.to_lowercase().contains(&needle) {
-                        continue;
-                    }
-                    if shown_count >= 300 {
-                        ui.weak("… keep typing to narrow the list");
-                        break;
-                    }
-                    shown_count += 1;
-                    if ui.selectable_label(&current == m, m).clicked() {
-                        picked = Some(Some(m.clone()));
-                        ui.memory_mut(|m| m.close_popup());
-                    }
-                }
-                if shown_count == 0 && !self.models_loading {
-                    ui.weak("No match. Type a provider/model and press Enter.");
-                }
+                egui::ScrollArea::vertical()
+                    .id_salt("detected-models")
+                    .max_height(340.0)
+                    .auto_shrink([false, false])
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                    .show(ui, |ui| {
+                        ui.set_min_width(530.0);
+                        for m in &self.models {
+                            if !needle.is_empty() && !m.to_lowercase().contains(&needle) {
+                                continue;
+                            }
+                            if shown_count >= 300 {
+                                ui.weak("… keep typing to narrow the list");
+                                break;
+                            }
+                            shown_count += 1;
+                            if ui.selectable_label(&current == m, m).clicked() {
+                                picked = Some(Some(m.clone()));
+                                ui.memory_mut(|m| m.close_popup());
+                            }
+                        }
+                        if shown_count == 0 && !self.models_loading {
+                            if self.models.is_empty() {
+                                ui.weak("No models detected yet — click refresh.");
+                            } else {
+                                ui.weak("No match. Type a provider/model and press Enter.");
+                            }
+                        }
+                    });
             });
         self.model_popup_open = combo.inner.is_some();
         if self.model_popup_open {

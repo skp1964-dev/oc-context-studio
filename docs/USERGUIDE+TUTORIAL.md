@@ -201,6 +201,11 @@ The model field is an editable dropdown, not a plain text box:
 4. a `refresh` action re-runs detection; the list is also refreshed in the
    background at startup and cached in `~/.config/ocstudio/models.json`.
 
+The detected catalog has its own scroll area below the recent entries, so the
+three recents stay visible while you browse the full list.
+
+![Model picker: recents and the detected catalog](screenshot-model-picker.png)
+
 `Use provider default` clears the model so the session keeps whatever the
 session/model selector chose. The list is filtered as you type.
 
