@@ -16,6 +16,8 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test                     # core unit tests
 ./target/release/ocs scan      # smoke test against the real machine
 ./target/release/ocs models    # detected provider/model list
+./target/release/ocs skill list
+./target/release/ocs mcp list
 make install                   # ~/.local/bin
 make install-desktop           # menu entry + icon
 ```
@@ -47,6 +49,7 @@ used for inventory tests. `OPENCODE_BIN` overrides the launched binary.
 crates/core/src/inventory.rs   skill roots, frontmatter, config parsing, deny matching
 crates/core/src/measure.rs     MCP initialize probes (stdio + HTTP), cache
 crates/core/src/models.rs      opencode models discovery, cache, recent models
+crates/core/src/library.rs     managed skill/MCP onboarding
 crates/core/src/profile.rs     Profile schema, presets, ordered rules, budget
 crates/core/src/apply.rs       agent Markdown, runtime config, launch
 crates/core/src/doctor.rs      findings
@@ -78,7 +81,12 @@ docs/                          DESIGN.md, USERGUIDE+TUTORIAL.md
 8. **The model list is advisory.** `models.rs` caches `opencode models` output;
    free-typed provider/model strings must be accepted unchanged. Recents are
    capped at 8 and the picker shows the first 3.
-9. **Connection tests must stay isolated and cheap.** The probe config denies
+9. **Onboarding is library-only.** Managed skills live in
+   `~/.config/ocstudio/library/skills` and servers in `library/mcp.json`; never
+   write the user's global `opencode.jsonc` from an install. The library is
+   merged into the inventory and runtime configs, not into default sessions.
+   Cap skill trees (5 MB/500 files), skip symlinks, and keep `mcp.json` at 0600.
+10. **Connection tests must stay isolated and cheap.** The probe config denies
    every permission (`action: "*"`), has no MCP servers, runs with
    `OPENCODE_CONFIG_DIR` + `--standalone`, uses `--archived`, and is deleted
    afterwards. Never test against the global config or the selected profile's
@@ -174,6 +182,10 @@ screenshot if layout changed.
 - **Never block the render loop.** Model detection, connection tests and MCP
   measurement run on threads with `mpsc`; drain them in `update` and request
   repaints.
+- **Onboarding paths.** Derive the default skill id from the original source,
+  never from the staging directory (`~/.config/ocstudio/tmp/skill`). Resolve
+  `~` before reading local paths and never interpolate user input into a shell:
+  `git` and `curl` are invoked with argument vectors.
 - **Parser drift in test output.** The probe consumes `opencode run --format
   json` JSONL (`text`, `step_finish`, `error`). Keep the parser tolerant and
   surface `error.message`, not the whole event.

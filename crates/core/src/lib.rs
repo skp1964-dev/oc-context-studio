@@ -1,6 +1,7 @@
 pub mod apply;
 pub mod doctor;
 pub mod inventory;
+pub mod library;
 pub mod measure;
 pub mod models;
 pub mod profile;

@@ -1,4 +1,4 @@
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
 use ocstudio_core::doctor::{doctor, Level};
 use ocstudio_core::{apply, inventory, profile, Inventory, Profile};
@@ -46,6 +46,16 @@ enum Cmd {
         #[arg(long)]
         cwd: Option<PathBuf>,
     },
+    /// Onboard skills into the managed library.
+    Skill {
+        #[command(subcommand)]
+        cmd: SkillCmd,
+    },
+    /// Onboard MCP servers into the managed library.
+    Mcp {
+        #[command(subcommand)]
+        cmd: McpCmd,
+    },
     /// Test a model connection with a tiny isolated prompt.
     TestModel { model: String },
     /// Show detected models or the recently used list.
@@ -91,6 +101,67 @@ enum ProfileCmd {
     Show { name: String },
     Delete { name: String },
     Set(SetArgs),
+}
+
+#[derive(Subcommand)]
+enum SkillCmd {
+    /// Install a skill from a local path, an HTTPS URL or github:owner/repo[/path].
+    Add {
+        source: String,
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(long)]
+        force: bool,
+    },
+    /// List managed skills.
+    List,
+    /// Remove a managed skill.
+    Remove { id: String },
+}
+
+#[derive(Subcommand)]
+enum McpCmd {
+    /// Add a remote (Streamable HTTP) MCP server.
+    AddRemote {
+        name: String,
+        #[arg(long)]
+        url: String,
+        /// HTTP header, repeatable: --header 'Authorization=Bearer {env:TOKEN}'
+        #[arg(long = "header", action = clap::ArgAction::Append)]
+        header: Vec<String>,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Add a local (stdio) MCP server: ocs mcp add-local NAME -- cmd args
+    AddLocal {
+        name: String,
+        #[arg(long = "env", action = clap::ArgAction::Append)]
+        env: Vec<String>,
+        #[arg(long)]
+        cwd: Option<String>,
+        #[arg(long)]
+        force: bool,
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+    /// List managed MCP servers.
+    List,
+    /// Remove a managed MCP server.
+    Remove { name: String },
+}
+
+fn kv(pairs: &[String]) -> Result<std::collections::BTreeMap<String, String>> {
+    let mut out = std::collections::BTreeMap::new();
+    for pair in pairs {
+        let (k, v) = pair
+            .split_once('=')
+            .with_context(|| format!("expected KEY=VALUE, got '{pair}'"))?;
+        if k.trim().is_empty() {
+            bail!("empty key in '{pair}'");
+        }
+        out.insert(k.trim().to_string(), v.to_string());
+    }
+    Ok(out)
 }
 
 #[derive(Args)]
@@ -208,6 +279,86 @@ fn run() -> Result<()> {
                 }
             }
         }
+        Cmd::Skill { cmd } => match cmd {
+            SkillCmd::Add { source, id, force } => {
+                let installed = ocstudio_core::library::add_skill(&source, id.as_deref(), force)?;
+                println!(
+                    "installed {} ({} files, {} bytes)\n  {}\n  from {}",
+                    installed.id,
+                    installed.files,
+                    installed.bytes,
+                    installed.path.display(),
+                    installed.source
+                );
+                println!(
+                    "select it with: ocs profile set <profile> --add-skill {}",
+                    installed.id
+                );
+            }
+            SkillCmd::List => {
+                for (id, path) in ocstudio_core::library::list_skills() {
+                    println!("{id:<24} {}", path.display());
+                }
+            }
+            SkillCmd::Remove { id } => {
+                ocstudio_core::library::remove_skill(&id)?;
+                println!("removed {id}");
+            }
+        },
+        Cmd::Mcp { cmd } => match cmd {
+            McpCmd::AddRemote {
+                name,
+                url,
+                header,
+                force,
+            } => {
+                let headers = kv(&header)?;
+                let cfg = ocstudio_core::library::remote_config(&url, headers)?;
+                ocstudio_core::library::add_mcp(&name, cfg, force)?;
+                println!("added remote MCP server {name}");
+            }
+            McpCmd::AddLocal {
+                name,
+                env,
+                cwd,
+                force,
+                command,
+            } => {
+                let env = kv(&env)?;
+                let cfg = ocstudio_core::library::local_config(command, env, cwd)?;
+                ocstudio_core::library::add_mcp(&name, cfg, force)?;
+                println!("added local MCP server {name}");
+            }
+            McpCmd::List => {
+                for (name, cfg) in ocstudio_core::library::mcp_library().servers {
+                    let kind = cfg
+                        .get("type")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("unknown");
+                    let target = cfg
+                        .get("url")
+                        .and_then(|x| x.as_str())
+                        .map(str::to_string)
+                        .or_else(|| {
+                            cfg.get("command").and_then(|x| x.as_array()).map(|a| {
+                                a.iter()
+                                    .filter_map(|v| v.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
+                            })
+                        })
+                        .unwrap_or_default();
+                    println!("{name:<22} {kind:<7} {target}");
+                }
+            }
+            McpCmd::Remove { name } => {
+                if ocstudio_core::library::remove_mcp(&name)? {
+                    println!("removed {name}");
+                } else {
+                    println!("no managed server named {name}");
+                }
+            }
+        },
         Cmd::TestModel { model } => {
             if !ocstudio_core::models::valid_model(&model) {
                 bail!("expected provider/model (for example deepseek/deepseek-flash)");

@@ -2,9 +2,11 @@ use anyhow::Result;
 use eframe::egui;
 use egui::{Color32, RichText};
 use ocstudio_core::doctor::{doctor, Level};
+use ocstudio_core::library::{self, InstalledSkill};
 use ocstudio_core::measure::{self, Measurement};
 use ocstudio_core::models;
 use ocstudio_core::{apply, inventory, profile, Inventory, Profile};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
@@ -43,6 +45,61 @@ enum MeasureMsg {
     Done(usize),
 }
 
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum OnboardKind {
+    Skill,
+    Mcp,
+}
+
+enum OnboardMsg {
+    Skill(Result<InstalledSkill, String>),
+    Mcp(Result<String, String>),
+}
+
+struct OnboardState {
+    kind: OnboardKind,
+    source: String,
+    id: String,
+    force: bool,
+    name: String,
+    remote: bool,
+    url: String,
+    command: String,
+    extra: String,
+    cwd: String,
+    busy: bool,
+    error: bool,
+    result: Option<String>,
+}
+
+impl OnboardState {
+    fn skill() -> Self {
+        Self {
+            kind: OnboardKind::Skill,
+            source: String::new(),
+            id: String::new(),
+            force: false,
+            name: String::new(),
+            remote: true,
+            url: String::new(),
+            command: String::new(),
+            extra: String::new(),
+            cwd: String::new(),
+            busy: false,
+            error: false,
+            result: None,
+        }
+    }
+
+    fn mcp() -> Self {
+        Self {
+            kind: OnboardKind::Mcp,
+            remote: true,
+            ..Self::skill()
+        }
+    }
+}
+
 enum Action {
     Save,
     Apply,
@@ -52,6 +109,24 @@ enum Action {
     Delete,
     Revert,
     Refresh,
+}
+
+fn parse_kv(text: &str) -> Result<BTreeMap<String, String>, String> {
+    let mut out = BTreeMap::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (k, v) = line
+            .split_once('=')
+            .ok_or_else(|| format!("expected KEY=VALUE, got '{line}'"))?;
+        if k.trim().is_empty() {
+            return Err(format!("empty key in '{line}'"));
+        }
+        out.insert(k.trim().to_string(), v.trim().to_string());
+    }
+    Ok(out)
 }
 
 struct App {
@@ -79,6 +154,8 @@ struct App {
     test_model: String,
     test_result: Option<models::TestResult>,
     test_window: bool,
+    onboard: Option<OnboardState>,
+    onboard_rx: Option<Receiver<OnboardMsg>>,
 }
 
 impl App {
@@ -111,6 +188,8 @@ impl App {
             test_model: String::new(),
             test_result: None,
             test_window: false,
+            onboard: None,
+            onboard_rx: None,
         };
         app.reload_profiles();
         if app.profiles.is_empty() {
@@ -236,6 +315,180 @@ impl App {
         std::thread::spawn(move || {
             let _ = tx.send(models::test_connection(&model));
         });
+    }
+
+    fn rescan_after_onboard(&mut self) {
+        let name = self.cur().map(|p| p.name.clone());
+        self.inv = inventory::scan(&self.cwd);
+        self.reload_profiles();
+        if let Some(name) = name {
+            if let Some(i) = self.profiles.iter().position(|p| p.name == name) {
+                self.select(i);
+            }
+        }
+    }
+
+    fn start_onboard(&mut self) {
+        let Some(state) = &mut self.onboard else {
+            return;
+        };
+        if state.busy {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.onboard_rx = Some(rx);
+        match state.kind {
+            OnboardKind::Skill => {
+                let source = state.source.trim().to_string();
+                if source.is_empty() {
+                    state.error = true;
+                    state.result = Some("Source is empty".into());
+                    return;
+                }
+                let id = if state.id.trim().is_empty() {
+                    None
+                } else {
+                    Some(state.id.trim().to_string())
+                };
+                let force = state.force;
+                state.busy = true;
+                state.error = false;
+                state.result = None;
+                std::thread::spawn(move || {
+                    let r = library::add_skill(&source, id.as_deref(), force)
+                        .map_err(|e| format!("{e:#}"));
+                    let _ = tx.send(OnboardMsg::Skill(r));
+                });
+            }
+            OnboardKind::Mcp => {
+                let name = state.name.trim().to_string();
+                if !library::valid_name(&name) {
+                    state.error = true;
+                    state.result = Some("Server name must use letters, digits, '-' or '_'".into());
+                    return;
+                }
+                let extra = match parse_kv(&state.extra) {
+                    Ok(map) => map,
+                    Err(e) => {
+                        state.error = true;
+                        state.result = Some(e);
+                        return;
+                    }
+                };
+                let cfg = if state.remote {
+                    match library::remote_config(state.url.trim(), extra) {
+                        Ok(cfg) => cfg,
+                        Err(e) => {
+                            state.error = true;
+                            state.result = Some(format!("{e:#}"));
+                            return;
+                        }
+                    }
+                } else {
+                    let command: Vec<String> = state
+                        .command
+                        .split_whitespace()
+                        .map(str::to_string)
+                        .collect();
+                    let cwd = if state.cwd.trim().is_empty() {
+                        None
+                    } else {
+                        Some(state.cwd.trim().to_string())
+                    };
+                    match library::local_config(command, extra, cwd) {
+                        Ok(cfg) => cfg,
+                        Err(e) => {
+                            state.error = true;
+                            state.result = Some(format!("{e:#}"));
+                            return;
+                        }
+                    }
+                };
+                let force = state.force;
+                state.busy = true;
+                state.error = false;
+                state.result = None;
+                std::thread::spawn(move || {
+                    let r = library::add_mcp(&name, cfg, force)
+                        .map_err(|e| format!("{e:#}"))
+                        .map(|_| name);
+                    let _ = tx.send(OnboardMsg::Mcp(r));
+                });
+            }
+        }
+    }
+
+    fn drain_onboard(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.onboard_rx.take() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(msg) => match msg {
+                OnboardMsg::Skill(Ok(skill)) => {
+                    self.rescan_after_onboard();
+                    if let Some(p) = self.cur_mut() {
+                        if !p.skills.contains(&skill.id) {
+                            p.skills.push(skill.id.clone());
+                        }
+                    }
+                    self.dirty = true;
+                    self.status = format!("Onboarded skill {}", skill.id);
+                    if let Some(o) = &mut self.onboard {
+                        o.busy = false;
+                        o.error = false;
+                        o.result = Some(format!(
+                            "Installed '{}' ({} files, {} bytes)
+{}",
+                            skill.id,
+                            skill.files,
+                            skill.bytes,
+                            skill.path.display()
+                        ));
+                    }
+                }
+                OnboardMsg::Skill(Err(e)) => {
+                    if let Some(o) = &mut self.onboard {
+                        o.busy = false;
+                        o.error = true;
+                        o.result = Some(e);
+                    }
+                }
+                OnboardMsg::Mcp(Ok(name)) => {
+                    self.rescan_after_onboard();
+                    if let Some(p) = self.cur_mut() {
+                        if !p.servers.contains(&name) {
+                            p.servers.push(name.clone());
+                        }
+                        p.hard_off.retain(|x| x != &name);
+                    }
+                    self.dirty = true;
+                    self.status = format!("Onboarded MCP server {name}");
+                    if let Some(o) = &mut self.onboard {
+                        o.busy = false;
+                        o.error = false;
+                        o.result = Some(format!(
+                            "Added '{name}' to ~/.config/ocstudio/library/mcp.json"
+                        ));
+                    }
+                }
+                OnboardMsg::Mcp(Err(e)) => {
+                    if let Some(o) = &mut self.onboard {
+                        o.busy = false;
+                        o.error = true;
+                        o.result = Some(e);
+                    }
+                }
+            },
+            Err(TryRecvError::Empty) => {
+                self.onboard_rx = Some(rx);
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
+            Err(TryRecvError::Disconnected) => {
+                if let Some(o) = &mut self.onboard {
+                    o.busy = false;
+                }
+            }
+        }
     }
 
     fn drain_test(&mut self, ctx: &egui::Context) {
@@ -658,6 +911,7 @@ impl eframe::App for App {
         self.drain_measurements(ctx);
         self.drain_models(ctx);
         self.drain_test(ctx);
+        self.drain_onboard(ctx);
         let mut action: Option<Action> = None;
         let mut measure_req: Option<bool> = None;
         let mut test_req: Option<String> = None;
@@ -1001,6 +1255,16 @@ impl eframe::App for App {
                             }
                             self.dirty = true;
                         }
+                        if ui
+                            .button("Add skill…")
+                            .on_hover_text(
+                                "Onboard a skill from a local path, an HTTPS URL or \
+                                 github:owner/repo[/path] into the managed library.",
+                            )
+                            .clicked()
+                        {
+                            self.onboard = Some(OnboardState::skill());
+                        }
                         let total: usize = self
                             .cur()
                             .map(|p| p.selected_skills(&self.inv).iter().map(|s| s.tokens).sum())
@@ -1106,6 +1370,16 @@ impl eframe::App for App {
                                 p.servers.clear();
                             }
                             self.dirty = true;
+                        }
+                        if ui
+                            .button("Add MCP…")
+                            .on_hover_text(
+                                "Onboard a remote (HTTP) or local (stdio) MCP server into the \
+                                 managed library.",
+                            )
+                            .clicked()
+                        {
+                            self.onboard = Some(OnboardState::mcp());
                         }
                         let enabled_btn = ui
                             .add_enabled(!self.measuring, egui::Button::new("Measure enabled"))
@@ -1384,6 +1658,168 @@ impl eframe::App for App {
             }
             if let Some(m) = retest {
                 self.start_test(m);
+            }
+        }
+
+        if self.onboard.is_some() {
+            let mut open = true;
+            let mut close = false;
+            let mut start = false;
+            if let Some(o) = &mut self.onboard {
+                let title = match o.kind {
+                    OnboardKind::Skill => "Onboard skill",
+                    OnboardKind::Mcp => "Onboard MCP server",
+                };
+                egui::Window::new(title)
+                    .open(&mut open)
+                    .collapsible(false)
+                    .resizable(true)
+                    .default_width(580.0)
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                    .show(ctx, |ui| {
+                        match o.kind {
+                            OnboardKind::Skill => {
+                                ui.label("Source").on_hover_text(
+                                    "A local directory containing SKILL.md, a local .md file, an \
+                                     HTTPS URL to SKILL.md, or github:owner/repo[/path].",
+                                );
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut o.source)
+                                        .hint_text(
+                                            "https://…/SKILL.md  ·  /path/to/skill  ·  \
+                                             github:owner/repo/path",
+                                        )
+                                        .desired_width(540.0),
+                                );
+                                ui.horizontal(|ui| {
+                                    ui.label("ID (optional)").on_hover_text(
+                                        "Defaults to the source name, slugified. It becomes the \
+                                         directory name and the OpenCode skill id.",
+                                    );
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut o.id)
+                                            .hint_text("my-skill")
+                                            .desired_width(180.0),
+                                    );
+                                    ui.checkbox(&mut o.force, "Overwrite").on_hover_text(
+                                        "Replace an existing managed skill with the same id.",
+                                    );
+                                });
+                                ui.separator();
+                                ui.small(
+                                    "Installs into ~/.config/ocstudio/library/skills. OpenCode's \
+                                     global config is not modified; select it in a profile to use it.",
+                                );
+                            }
+                            OnboardKind::Mcp => {
+                                ui.horizontal(|ui| {
+                                    ui.label("Name")
+                                        .on_hover_text("Unique name: letters, digits, '-', '_'.");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut o.name)
+                                            .hint_text("my-server")
+                                            .desired_width(180.0),
+                                    );
+                                    ui.checkbox(&mut o.force, "Overwrite").on_hover_text(
+                                        "Replace an existing managed server with the same name.",
+                                    );
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.radio_value(&mut o.remote, true, "Remote (HTTP)")
+                                        .on_hover_text("Streamable HTTP MCP endpoint.");
+                                    ui.radio_value(&mut o.remote, false, "Local (stdio)")
+                                        .on_hover_text("A command OpenCode starts for the session.");
+                                });
+                                if o.remote {
+                                    ui.label("URL").on_hover_text(
+                                        "https://… is recommended; http:// is accepted.",
+                                    );
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut o.url)
+                                            .hint_text("https://example.com/mcp")
+                                            .desired_width(540.0),
+                                    );
+                                    ui.label("Headers (KEY=VALUE per line)").on_hover_text(
+                                        "Sent with every request. Prefer {env:NAME} placeholders \
+                                         over pasting tokens.",
+                                    );
+                                    ui.add(
+                                        egui::TextEdit::multiline(&mut o.extra)
+                                            .desired_rows(3)
+                                            .desired_width(540.0)
+                                            .hint_text("Authorization=Bearer {env:TOKEN}"),
+                                    );
+                                } else {
+                                    ui.label("Command").on_hover_text(
+                                        "Command and arguments separated by spaces. Quoting is \
+                                         not interpreted.",
+                                    );
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut o.command)
+                                            .hint_text("npx -y @scope/server")
+                                            .desired_width(540.0),
+                                    );
+                                    ui.label("Environment (KEY=VALUE per line)").on_hover_text(
+                                        "Extra environment variables for the server process.",
+                                    );
+                                    ui.add(
+                                        egui::TextEdit::multiline(&mut o.extra)
+                                            .desired_rows(3)
+                                            .desired_width(540.0)
+                                            .hint_text("API_KEY={env:API_KEY}"),
+                                    );
+                                    ui.label("Working directory (optional)").on_hover_text(
+                                        "Relative paths resolve from the workspace.",
+                                    );
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut o.cwd)
+                                            .hint_text(".")
+                                            .desired_width(220.0),
+                                    );
+                                }
+                                ui.separator();
+                                ui.small(
+                                    "Stored in ~/.config/ocstudio/library/mcp.json and used by \
+                                     profiles launched here; the global config is not modified.",
+                                );
+                            }
+                        }
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            let label = match o.kind {
+                                OnboardKind::Skill => "Install skill",
+                                OnboardKind::Mcp => "Add server",
+                            };
+                            if ui
+                                .add_enabled(!o.busy, egui::Button::new(label))
+                                .clicked()
+                            {
+                                start = true;
+                            }
+                            if ui.button("Close").clicked() {
+                                close = true;
+                            }
+                            if o.busy {
+                                ui.spinner();
+                                ui.label("Working…");
+                            }
+                        });
+                        if let Some(r) = &o.result {
+                            ui.separator();
+                            let color = if o.error {
+                                Color32::from_rgb(220, 80, 80)
+                            } else {
+                                Color32::from_rgb(90, 180, 110)
+                            };
+                            ui.label(RichText::new(r).color(color));
+                        }
+                    });
+            }
+            if close || !open {
+                self.onboard = None;
+            }
+            if start {
+                self.start_onboard();
             }
         }
 

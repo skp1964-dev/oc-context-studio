@@ -137,6 +137,7 @@ daemon, no database, no hidden state.
 | `inventory.rs` | skill roots, frontmatter, dedupe, config parsing, instruction files, global deny matching |
 | `measure.rs` | MCP `initialize` probes over stdio and HTTP, cache |
 | `models.rs` | `opencode models` discovery, model cache, recent-model list |
+| `library.rs` | onboarding of managed skills and MCP definitions |
 | `profile.rs` | profile schema, presets, ordered permission rules, budget |
 | `apply.rs` | agent Markdown, isolated runtime config, launch |
 | `doctor.rs` | heuristics for waste and misconfiguration |
@@ -309,6 +310,38 @@ Permission generation is order-sensitive:
 `*_*` also catches the two MCP resource tools; the intent is "no MCP by
 default". Server tool names are normalised by OpenCode to `<server>_<tool>`,
 which is why the allow rule is a prefix glob.
+
+## 9.5 Onboarding library
+
+`library.rs` owns `~/.config/ocstudio/library/`:
+
+```
+library/
+├── skills/<id>/            # copied skill directories (SKILL.md + assets)
+└── mcp.json                # { "servers": { name: <OpenCode server config> } }
+```
+
+Skills are installed from a local directory/file, an HTTPS `SKILL.md`, or
+`github:owner/repo[/path]` (shallow clone). Installation stages into
+`~/.config/ocstudio/tmp`, validates the frontmatter description, caps the tree
+at 5 MB / 500 files, and never follows symlinks out of the source. The default id
+comes from the original source name (not the staging directory), slugified.
+
+The MCP library is a small JSON object using OpenCode's server schema. It is
+written atomically with mode 0600 because headers and environment values may
+contain secrets. Adding an entry never executes the server.
+
+Integration is deliberately one-way:
+
+- `inventory::scan` adds the managed skill root (source `managed`) and overlays
+  managed servers (same name wins) into the effective server map.
+- `apply::runtime_config` appends the library skills directory to `skills` and
+  writes every inventory server; the profile's selection decides `disabled`.
+- The global `opencode.jsonc` is not touched. Managed items are therefore
+  available to profile launches, not to default sessions or soft agents.
+
+This keeps onboarding safe and reversible: deleting a directory or an entry in
+`mcp.json` removes the item, and no global configuration has to be unwound.
 
 ## 10. Applying a profile
 

@@ -68,7 +68,10 @@ impl Profile {
         let skills = inv
             .skills
             .iter()
-            .filter(|s| (s.source == "opencode" || s.source == "project") && !s.globally_denied)
+            .filter(|s| {
+                (s.source == "opencode" || s.source == "project" || s.source == "managed")
+                    && !s.globally_denied
+            })
             .map(|s| s.id.clone())
             .collect();
         let servers = inv

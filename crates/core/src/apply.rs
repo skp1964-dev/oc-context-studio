@@ -81,6 +81,10 @@ fn runtime_config(profile: &Profile, inv: &Inventory) -> serde_json::Value {
     if skills_dir.is_dir() {
         skills.push(skills_dir.to_string_lossy().to_string());
     }
+    let managed = crate::library::skills_dir();
+    if managed.is_dir() {
+        skills.push(managed.to_string_lossy().to_string());
+    }
 
     let mut instructions: Vec<String> = inv
         .instruction_files

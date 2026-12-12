@@ -35,6 +35,8 @@ pub struct Server {
     pub target: String,
     pub disabled: bool,
     pub legacy: bool,
+    /// "config" for OpenCode configuration, "managed" for the studio library.
+    pub source: String,
     pub tokens: usize,
     /// True when `tokens` came from a real `initialize` probe.
     pub measured: bool,
@@ -90,6 +92,7 @@ fn skill_roots(cwd: &Path) -> Vec<(String, PathBuf)> {
         ("claude", h.join(".claude/skills")),
         ("agents", h.join(".agents/skills")),
         ("opencode", opencode_config_dir().join("skills")),
+        ("managed", crate::library::skills_dir()),
     ] {
         push(label, p, &mut roots, &mut seen);
     }
@@ -309,51 +312,9 @@ fn collect_servers(value: &serde_json::Value, servers: &mut BTreeMap<String, Ser
         return;
     };
     let mut consider = |name: &str, cfg: &serde_json::Value, legacy: bool| {
-        let Some(obj) = cfg.as_object() else { return };
-        let kind = obj
-            .get("type")
-            .and_then(|v| v.as_str())
-            .map(str::to_string)
-            .unwrap_or_else(|| {
-                if obj.contains_key("url") {
-                    "remote".into()
-                } else {
-                    "local".into()
-                }
-            });
-        let target = obj
-            .get("url")
-            .and_then(|v| v.as_str())
-            .map(str::to_string)
-            .or_else(|| {
-                obj.get("command").and_then(|v| v.as_array()).map(|a| {
-                    a.iter()
-                        .filter_map(|x| x.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                })
-            })
-            .unwrap_or_default();
-        // V2: disabled. Legacy V1: enabled=false.
-        let disabled = obj
-            .get("disabled")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-            || obj.get("enabled").and_then(|v| v.as_bool()) == Some(false);
-        let tokens = DEFAULT_MCP_TOKENS;
-        servers.insert(
-            name.to_string(),
-            Server {
-                name: name.to_string(),
-                kind,
-                target,
-                disabled,
-                legacy,
-                tokens,
-                measured: false,
-                config: cfg.clone(),
-            },
-        );
+        if let Some(server) = server_from_value(name, cfg, "config", legacy) {
+            servers.insert(name.to_string(), server);
+        }
     };
 
     if let Some(list) = mcp.get("servers").and_then(|s| s.as_object()) {
@@ -367,6 +328,55 @@ fn collect_servers(value: &serde_json::Value, servers: &mut BTreeMap<String, Ser
         }
         consider(name, cfg, true);
     }
+}
+
+fn server_from_value(
+    name: &str,
+    cfg: &serde_json::Value,
+    source: &str,
+    legacy: bool,
+) -> Option<Server> {
+    let obj = cfg.as_object()?;
+    let kind = obj
+        .get("type")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if obj.contains_key("url") {
+                "remote".into()
+            } else {
+                "local".into()
+            }
+        });
+    let target = obj
+        .get("url")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .or_else(|| {
+            obj.get("command").and_then(|v| v.as_array()).map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+        })
+        .unwrap_or_default();
+    let disabled = obj
+        .get("disabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || obj.get("enabled").and_then(|v| v.as_bool()) == Some(false);
+    Some(Server {
+        name: name.to_string(),
+        kind,
+        target,
+        disabled,
+        legacy,
+        source: source.to_string(),
+        tokens: DEFAULT_MCP_TOKENS,
+        measured: false,
+        config: cfg.clone(),
+    })
 }
 
 fn instruction_files(cwd: &Path) -> Vec<PathBuf> {
@@ -401,6 +411,14 @@ pub fn scan(cwd: &Path) -> Inventory {
             collect_servers(&v, &mut servers);
         } else if p.is_file() {
             warnings.push(format!("could not parse config {}", p.display()));
+        }
+    }
+
+    // Managed servers from the onboarding library override same-named config
+    // entries for profile launches.
+    for (name, cfg) in crate::library::mcp_library().servers {
+        if let Some(server) = server_from_value(&name, &cfg, "managed", false) {
+            servers.insert(name, server);
         }
     }
 

@@ -1,0 +1,561 @@
+//! Managed skill and MCP onboarding.
+//!
+//! Items live under `~/.config/ocstudio/library` and are used by profiles
+//! launched from OC Context Studio. The global OpenCode configuration is never
+//! edited: default sessions stay untouched, and profiles opt in explicitly.
+
+use crate::inventory::{home, studio_root};
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const MAX_SKILL_BYTES: u64 = 5 * 1024 * 1024;
+const MAX_SKILL_FILES: usize = 500;
+const MAX_DOWNLOAD_BYTES: u64 = 1024 * 1024;
+const COPY_DEPTH: usize = 8;
+
+pub fn skills_dir() -> PathBuf {
+    studio_root().join("library/skills")
+}
+
+pub fn mcp_path() -> PathBuf {
+    studio_root().join("library/mcp.json")
+}
+
+fn tmp_dir() -> PathBuf {
+    studio_root().join("tmp")
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InstalledSkill {
+    pub id: String,
+    pub path: PathBuf,
+    pub source: String,
+    pub files: usize,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct McpLibrary {
+    #[serde(default)]
+    pub servers: BTreeMap<String, Value>,
+}
+
+pub fn mcp_library() -> McpLibrary {
+    fs::read_to_string(mcp_path())
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn save_mcp_library(lib: &McpLibrary) -> Result<()> {
+    let path = mcp_path();
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_string_pretty(lib)?)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    }
+    fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+pub fn valid_name(name: &str) -> bool {
+    let name = name.trim();
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+pub fn slug(value: &str) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for c in value.chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+            dash = false;
+        } else if !dash {
+            out.push('-');
+            dash = true;
+        }
+    }
+    let out = out.trim_matches('-').to_string();
+    if out.is_empty() {
+        "skill".to_string()
+    } else {
+        out.chars().take(64).collect()
+    }
+}
+
+fn expand(path: &str) -> PathBuf {
+    if let Some(rest) = path.strip_prefix("~/") {
+        home().join(rest)
+    } else {
+        PathBuf::from(path)
+    }
+}
+
+/// Run a command with a deadline; returns (success, stdout, stderr).
+fn run(mut cmd: Command, timeout: Duration) -> Result<(bool, String, String)> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().context("spawn process")?;
+    let mut out = child.stdout.take().context("stdout")?;
+    let mut err = child.stderr.take().context("stderr")?;
+    let out_reader = thread::spawn(move || {
+        let mut s = String::new();
+        let _ = out.read_to_string(&mut s);
+        s
+    });
+    let err_reader = thread::spawn(move || {
+        let mut s = String::new();
+        let _ = err.read_to_string(&mut s);
+        s
+    });
+    let deadline = Instant::now() + timeout;
+    let success = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break false;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+        }
+    };
+    Ok((
+        success,
+        out_reader.join().unwrap_or_default(),
+        err_reader.join().unwrap_or_default(),
+    ))
+}
+
+fn copy_tree(
+    src: &Path,
+    dst: &Path,
+    files: &mut usize,
+    bytes: &mut u64,
+    depth: usize,
+) -> Result<()> {
+    if depth > COPY_DEPTH {
+        bail!("directory tree is too deep");
+    }
+    fs::create_dir_all(dst)?;
+    let mut entries: Vec<_> = fs::read_dir(src)?.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') || name == "node_modules" || name == ".git" {
+            continue;
+        }
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            continue; // never follow links out of the source tree
+        }
+        let target = dst.join(&name);
+        if meta.is_dir() {
+            copy_tree(&path, &target, files, bytes, depth + 1)?;
+        } else if meta.is_file() {
+            *files += 1;
+            *bytes += meta.len();
+            if *files > MAX_SKILL_FILES || *bytes > MAX_SKILL_BYTES {
+                bail!("skill is larger than {MAX_SKILL_BYTES} bytes or {MAX_SKILL_FILES} files");
+            }
+            fs::copy(&path, &target)?;
+        }
+    }
+    Ok(())
+}
+
+fn has_description(skill_md: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(skill_md) else {
+        return false;
+    };
+    let text = text.replace("\r\n", "\n");
+    let Some(rest) = text.strip_prefix("---\n") else {
+        return false;
+    };
+    let Some(end) = rest.find("\n---") else {
+        return false;
+    };
+    let Ok(value) = serde_yaml::from_str::<serde_yaml::Value>(&rest[..end]) else {
+        return false;
+    };
+    value
+        .get("description")
+        .and_then(|d| d.as_str())
+        .map(|d| !d.trim().is_empty())
+        .unwrap_or(false)
+}
+
+fn source_id(source: &str, fallback: &str) -> String {
+    if let Some(rest) = source.strip_prefix("github:") {
+        let parts: Vec<&str> = rest.split('/').filter(|p| !p.is_empty()).collect();
+        if parts.len() >= 2 {
+            return parts.last().unwrap().to_string();
+        }
+    }
+    if source.starts_with("http://") || source.starts_with("https://") {
+        let tail = source
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or("");
+        let tail = tail.split(['?', '#']).next().unwrap_or(tail);
+        if let Some(stem) = tail.strip_suffix(".md") {
+            return stem.to_string();
+        }
+        if !tail.is_empty() {
+            return tail.to_string();
+        }
+    }
+    if fallback.trim().is_empty() {
+        "skill".to_string()
+    } else {
+        fallback.to_string()
+    }
+}
+
+fn find_one_skill(root: &Path, depth: usize) -> Option<PathBuf> {
+    if root.join("SKILL.md").is_file() {
+        return Some(root.to_path_buf());
+    }
+    if depth == 0 {
+        return None;
+    }
+    let mut found = Vec::new();
+    for entry in fs::read_dir(root).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') || name == "node_modules" {
+            continue;
+        }
+        if entry.path().is_dir() {
+            if let Some(skill) = find_one_skill(&entry.path(), depth - 1) {
+                found.push(skill);
+            }
+        }
+    }
+    if found.len() == 1 {
+        found.pop()
+    } else {
+        None
+    }
+}
+
+/// Install a skill from a local path, an HTTPS URL or `github:owner/repo[/path]`.
+pub fn add_skill(source: &str, id: Option<&str>, force: bool) -> Result<InstalledSkill> {
+    let source = source.trim();
+    if source.is_empty() {
+        bail!("source is empty");
+    }
+    let tmp = tmp_dir().join(format!(
+        "skill-{}-{}",
+        std::process::id(),
+        crate::models::now_secs()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp)?;
+    let stage = tmp.join("skill");
+    fs::create_dir_all(&stage)?;
+
+    let source_label;
+    if let Some(rest) = source.strip_prefix("github:") {
+        let mut parts = rest.split('/');
+        let owner = parts.next().unwrap_or("");
+        let repo = parts.next().unwrap_or("");
+        let path = parts.collect::<Vec<_>>().join("/");
+        if !valid_name(owner) || !valid_name(repo) {
+            bail!("expected github:owner/repo[/path]");
+        }
+        let checkout = tmp.join("repo");
+        let url = format!("https://github.com/{owner}/{repo}.git");
+        let mut cmd = Command::new("git");
+        cmd.args([
+            "clone",
+            "--depth",
+            "1",
+            "--single-branch",
+            "--quiet",
+            &url,
+            &checkout.to_string_lossy(),
+        ])
+        .env("GIT_TERMINAL_PROMPT", "0");
+        let (ok, _, err) = run(cmd, Duration::from_secs(90))?;
+        if !ok {
+            bail!("git clone failed: {}", err.trim());
+        }
+        let base = if path.is_empty() {
+            checkout.clone()
+        } else {
+            checkout.join(&path)
+        };
+        let skill_root = if base.join("SKILL.md").is_file() {
+            base
+        } else {
+            find_one_skill(&base, 4)
+                .with_context(|| format!("no SKILL.md under github:{owner}/{repo}/{path}"))?
+        };
+        let mut files = 0usize;
+        let mut bytes = 0u64;
+        copy_tree(&skill_root, &stage, &mut files, &mut bytes, 0)?;
+        source_label = source.to_string();
+    } else if source.starts_with("http://") || source.starts_with("https://") {
+        let mut cmd = Command::new("curl");
+        cmd.args([
+            "-fsSL",
+            "--max-time",
+            "30",
+            "--max-filesize",
+            &MAX_DOWNLOAD_BYTES.to_string(),
+            source,
+        ]);
+        let (ok, body, err) = run(cmd, Duration::from_secs(40))?;
+        if !ok {
+            bail!("download failed: {}", err.trim());
+        }
+        if body.len() as u64 > MAX_DOWNLOAD_BYTES {
+            bail!("download exceeds {MAX_DOWNLOAD_BYTES} bytes");
+        }
+        if !body.starts_with("---") {
+            bail!("URL does not look like a SKILL.md (missing frontmatter)");
+        }
+        fs::write(stage.join("SKILL.md"), body)?;
+        source_label = source.to_string();
+    } else {
+        let path = expand(source);
+        if path.is_dir() {
+            if !path.join("SKILL.md").is_file() {
+                bail!("{} has no SKILL.md", path.display());
+            }
+            let mut files = 0usize;
+            let mut bytes = 0u64;
+            copy_tree(&path, &stage, &mut files, &mut bytes, 0)?;
+        } else if path.is_file() {
+            if path.extension().and_then(|e| e.to_str()) != Some("md") {
+                bail!("expected a .md file or a directory containing SKILL.md");
+            }
+            fs::copy(&path, stage.join("SKILL.md"))?;
+        } else {
+            bail!("source not found: {}", path.display());
+        }
+        source_label = path.to_string_lossy().to_string();
+    }
+
+    // Derive a stable id from the original source, never from the staging dir.
+    let fallback = if source.starts_with("http://")
+        || source.starts_with("https://")
+        || source.starts_with("github:")
+    {
+        String::new()
+    } else {
+        let p = expand(source);
+        p.file_stem()
+            .or_else(|| p.file_name())
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default()
+    };
+    let id = id
+        .map(slug)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| slug(&source_id(source, &fallback)));
+    if !valid_name(&id) {
+        bail!("invalid skill id '{id}'");
+    }
+    if !has_description(&stage.join("SKILL.md")) {
+        let _ = fs::remove_dir_all(&tmp);
+        bail!("SKILL.md has no description in its frontmatter; OpenCode would not advertise it");
+    }
+
+    let files = count_files(&stage);
+    let bytes = count_bytes(&stage);
+    let dest = skills_dir().join(&id);
+    if dest.exists() && !force {
+        let _ = fs::remove_dir_all(&tmp);
+        bail!("skill '{id}' already exists (use force to replace it)");
+    }
+    fs::create_dir_all(skills_dir())?;
+    if dest.exists() {
+        fs::remove_dir_all(&dest)?;
+    }
+    fs::rename(&stage, &dest)?;
+    let _ = fs::remove_dir_all(&tmp);
+    Ok(InstalledSkill {
+        id,
+        path: dest,
+        source: source_label,
+        files,
+        bytes,
+    })
+}
+
+fn count_files(dir: &Path) -> usize {
+    let mut count = 0;
+    if let Ok(entries) = fs::read_dir(dir) {
+        for e in entries.flatten() {
+            if e.path().is_dir() {
+                count += count_files(&e.path());
+            } else {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+fn count_bytes(dir: &Path) -> u64 {
+    let mut bytes = 0;
+    if let Ok(entries) = fs::read_dir(dir) {
+        for e in entries.flatten() {
+            if let Ok(meta) = e.metadata() {
+                if meta.is_dir() {
+                    bytes += count_bytes(&e.path());
+                } else {
+                    bytes += meta.len();
+                }
+            }
+        }
+    }
+    bytes
+}
+
+pub fn list_skills() -> Vec<(String, PathBuf)> {
+    let mut out = Vec::new();
+    if let Ok(entries) = fs::read_dir(skills_dir()) {
+        for e in entries.flatten() {
+            let path = e.path();
+            if path.is_dir() && path.join("SKILL.md").is_file() {
+                out.push((e.file_name().to_string_lossy().to_string(), path));
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+pub fn remove_skill(id: &str) -> Result<()> {
+    if !valid_name(id) {
+        bail!("invalid skill id");
+    }
+    let path = skills_dir().join(id);
+    if !path.is_dir() {
+        bail!("skill '{id}' is not in the managed library");
+    }
+    fs::remove_dir_all(path)?;
+    Ok(())
+}
+
+pub fn remote_config(url: &str, headers: BTreeMap<String, String>) -> Result<Value> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        bail!("URL must start with http:// or https://");
+    }
+    let mut cfg = json!({ "type": "remote", "url": url, "disabled": false });
+    if !headers.is_empty() {
+        cfg["headers"] = json!(headers);
+    }
+    Ok(cfg)
+}
+
+pub fn local_config(
+    command: Vec<String>,
+    env: BTreeMap<String, String>,
+    cwd: Option<String>,
+) -> Result<Value> {
+    if command.is_empty() {
+        bail!("command is empty");
+    }
+    let mut cfg = json!({ "type": "local", "command": command, "disabled": false });
+    if !env.is_empty() {
+        cfg["environment"] = json!(env);
+    }
+    if let Some(cwd) = cwd.filter(|c| !c.trim().is_empty()) {
+        cfg["cwd"] = json!(cwd);
+    }
+    Ok(cfg)
+}
+
+pub fn add_mcp(name: &str, config: Value, force: bool) -> Result<()> {
+    let name = name.trim();
+    if !valid_name(name) {
+        bail!("invalid server name (letters, digits, '-', '_')");
+    }
+    if !config.is_object() {
+        bail!("server configuration must be a JSON object");
+    }
+    if !config.get("url").is_some() && !config.get("command").is_some() {
+        bail!("server configuration needs a url or a command");
+    }
+    let mut lib = mcp_library();
+    if lib.servers.contains_key(name) && !force {
+        bail!("MCP server '{name}' already exists (use force to replace it)");
+    }
+    lib.servers.insert(name.to_string(), config);
+    save_mcp_library(&lib)
+}
+
+pub fn remove_mcp(name: &str) -> Result<bool> {
+    let mut lib = mcp_library();
+    let removed = lib.servers.remove(name).is_some();
+    if removed {
+        save_mcp_library(&lib)?;
+    }
+    Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_and_slugs() {
+        assert!(valid_name("my-server_1"));
+        assert!(!valid_name("../x"));
+        assert!(!valid_name(""));
+        assert_eq!(slug("My Skill!"), "my-skill");
+        assert_eq!(slug("!!!"), "skill");
+    }
+
+    #[test]
+    fn configs_are_shaped() {
+        let r = remote_config("https://example.com/mcp", BTreeMap::new()).unwrap();
+        assert_eq!(r["type"], "remote");
+        let mut headers = BTreeMap::new();
+        headers.insert("X-Test".to_string(), "{env:TOKEN}".to_string());
+        let r = remote_config("https://example.com/mcp", headers).unwrap();
+        assert_eq!(r["headers"]["X-Test"], "{env:TOKEN}");
+        let l = local_config(vec!["cmd".into(), "--mcp".into()], BTreeMap::new(), None).unwrap();
+        assert_eq!(l["command"][1], "--mcp");
+    }
+
+    #[test]
+    fn source_ids() {
+        assert_eq!(source_id("github:acme/skills/review", ""), "review");
+        assert_eq!(
+            source_id("https://example.com/skills/deploy.md", ""),
+            "deploy"
+        );
+        assert_eq!(source_id("/tmp/my-skill", "my-skill"), "my-skill");
+    }
+}

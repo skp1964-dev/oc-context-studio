@@ -300,12 +300,86 @@ ocs profile set books \
   --add-mcp pdf-toolbox --add-mcp epub
 ```
 
-## 6. CLI reference
+## 6. Onboarding skills and MCP servers
+
+OC Context Studio can install skills and register MCP servers for you. Everything
+goes into a managed library under `~/.config/ocstudio/library/`; **the global
+OpenCode config is never edited**. Managed items are available to profiles
+launched by OC Context Studio (`ocs launch` / the GUI's Launch), where they are
+selected like any other skill or server. Default OpenCode sessions and soft
+agents do not see them.
+
+### Skills
+
+The Skills tab has an **Add skill…** button. The Source field accepts:
+
+| Source | Example |
+|---|---|
+| Local directory containing `SKILL.md` | `/home/me/skills/review` |
+| Local Markdown file | `~/Downloads/SKILL.md` |
+| HTTPS URL to `SKILL.md` | `https://example.com/skills/review/SKILL.md` |
+| GitHub repository or subdirectory | `github:owner/repo` or `github:owner/repo/skills/review` |
+
+The id defaults to the source name, slugified; override it in the dialog. The
+install copies supporting files too (references, scripts), skipping symlinks,
+hidden files, `.git` and `node_modules`. Limits: 5 MB / 500 files. `SKILL.md`
+must have a non-empty `description` in its frontmatter, otherwise OpenCode would
+not advertise it.
+
+CLI:
+
+```sh
+ocs skill add /home/me/skills/review
+ocs skill add github:owner/repo/skills/review --id review
+ocs skill add https://example.com/skills/review/SKILL.md
+ocs skill list
+ocs skill remove review
+```
+
+The new skill is selected automatically in the current profile (the GUI marks it
+unsaved; Save applies it).
+
+![Onboarding a skill](screenshot-onboard.png)
+
+### MCP servers
+
+The MCP tab has an **Add MCP…** button:
+
+- **Remote (HTTP)** — a Streamable HTTP URL, plus optional `KEY=VALUE` headers.
+- **Local (stdio)** — a command (space-separated arguments), optional environment
+  variables and a working directory.
+
+Use `{env:NAME}` placeholders for tokens instead of pasting secrets. The library
+file is written with mode `0600`. Adding a server never executes it; it only
+writes configuration. Managed servers appear in the inventory with a green
+`[managed]` tag and can be measured like any other server.
+
+CLI:
+
+```sh
+ocs mcp add-remote context7 --url https://mcp.context7.com/mcp
+ocs mcp add-remote private --url https://mcp.example.com/mcp \
+  --header 'Authorization=Bearer {env:MCP_TOKEN}'
+ocs mcp add-local my-server --env API_KEY={env:API_KEY} -- npx -y @scope/server
+ocs mcp list
+ocs mcp remove my-server
+```
+
+For local commands, arguments are split on spaces; quoting is not interpreted.
+
+## 7. CLI reference
 
 ```
 ocs scan [--json] [--cwd DIR]
 ocs doctor [PROFILE] [--cwd DIR]
 ocs models [--recent] [--refresh] [--json]
+ocs skill add SOURCE [--id ID] [--force]
+ocs skill list
+ocs skill remove ID
+ocs mcp add-remote NAME --url URL [--header K=V]... [--force]
+ocs mcp add-local NAME [--env K=V]... [--cwd DIR] [--force] -- CMD [ARGS...]
+ocs mcp list
+ocs mcp remove NAME
 ocs test-model <provider/model>
 ocs measure [--all] [--server NAME]... [--timeout SECS] [--json] [--cwd DIR]
 ocs budget PROFILE [--json] [--cwd DIR]
@@ -333,7 +407,7 @@ ocs scan --json | jq '.servers[] | select(.measured)'
 
 Exit codes: `0` success, `1` error (message on stderr).
 
-## 7. Per-session switching without launching
+## 8. Per-session switching without launching
 
 The soft agent is the fastest path:
 
@@ -347,7 +421,7 @@ This is the mechanism to use when a session is already open and the model starts
 to struggle. A hard launch is better when you also want to save connections and
 startup time.
 
-## 8. Files and state
+## 9. Files and state
 
 | Path | Purpose |
 |---|---|
@@ -355,6 +429,8 @@ startup time.
 | `~/.config/ocstudio/measurements.json` | cached MCP instruction costs |
 | `~/.config/ocstudio/models.json` | detected model list (cache) |
 | `~/.config/ocstudio/recent_models.json` | recently used models (first three are shown) |
+| `~/.config/ocstudio/library/skills/` | managed skills installed by onboarding |
+| `~/.config/ocstudio/library/mcp.json` | managed MCP servers (mode 0600) |
 | `~/.config/ocstudio/runtime/<name>/` | generated isolated config for launches |
 | `~/.config/opencode/agents/ocstudio-*.md` | generated soft agents |
 | `~/.local/share/applications/ocstudio.desktop` | menu entry |
@@ -365,7 +441,7 @@ Everything generated is named `ocstudio-*` or lives under
 `~/.config/ocstudio/runtime`. `ocs revert <name>` removes the agent and runtime
 directory; `ocs profile delete <name>` also removes the profile definition.
 
-## 9. Troubleshooting
+## 10. Troubleshooting
 
 **A 32k model still refuses to start.**
 Run `ocs budget <profile>`. If the total is near the window, remove skills and
@@ -400,12 +476,17 @@ The app itself never edits `opencode.jsonc`.
 `make uninstall-autostart` (or delete
 `~/.config/autostart/ocstudio.desktop`).
 
-## 10. FAQ
+## 11. FAQ
 
 **Does this replace OpenCode's config?**
 No. It writes generated agents and a separate runtime directory. Your global
 config is only read (the deliberate exception is the cleanup pass documented in
 the backup directory).
+
+**Do onboarded skills and MCP servers affect my normal OpenCode sessions?**
+No. They live in `~/.config/ocstudio/library` and are added only to profile
+runtime configs. `ocs launch` and the GUI's Launch see them; the global config,
+default sessions and soft agents do not.
 
 **Do profiles share credentials and sessions?**
 Yes. `OPENCODE_CONFIG_DIR` changes configuration discovery, not the data

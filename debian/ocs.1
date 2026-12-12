@@ -47,6 +47,14 @@ models. \fB\-\-refresh\fP re-runs detection.
 Send a tiny prompt to \fIMODEL\fP through a deny-all probe configuration and
 report latency, tokens, cost and the response.
 .TP
+.B skill
+Onboard skills: \fBadd\fP (local path, HTTPS URL or github:owner/repo[/path]),
+\fBlist\fP, \fBremove\fP. Installs into the managed library.
+.TP
+.B mcp
+Onboard MCP servers: \fBadd-remote\fP, \fBadd-local\fP, \fBlist\fP,
+\fBremove\fP. Entries are used by profiles launched from this tool.
+.TP
 .B profile
 Manage profiles: \fBlist\fP, \fBnew\fP, \fBshow\fP, \fBdelete\fP, \fBset\fP.
 .TP
