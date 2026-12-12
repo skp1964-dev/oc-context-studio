@@ -351,6 +351,16 @@ impl App {
                     } else {
                         ui.weak(format!("{} models", self.models.len()));
                     }
+                    if !filter.trim().is_empty()
+                        && ui
+                            .small_button("show all")
+                            .on_hover_text(
+                                "Ignore the typed filter and list every detected model again.",
+                            )
+                            .clicked()
+                    {
+                        filter.clear();
+                    }
                 });
                 let needle = filter.trim().to_lowercase();
                 let mut shown_count = 0usize;
