@@ -74,6 +74,11 @@ struct App {
     models_updated: Option<u64>,
     model_filter: String,
     model_popup_open: bool,
+    test_rx: Option<Receiver<models::TestResult>>,
+    testing: bool,
+    test_model: String,
+    test_result: Option<models::TestResult>,
+    test_window: bool,
 }
 
 impl App {
@@ -101,6 +106,11 @@ impl App {
             models_updated: (cache.updated > 0).then_some(cache.updated),
             model_filter: String::new(),
             model_popup_open: false,
+            test_rx: None,
+            testing: false,
+            test_model: String::new(),
+            test_result: None,
+            test_window: false,
         };
         app.reload_profiles();
         if app.profiles.is_empty() {
@@ -204,6 +214,50 @@ impl App {
                 ctx.request_repaint_after(Duration::from_millis(250));
             }
             Err(TryRecvError::Disconnected) => self.models_loading = false,
+        }
+    }
+
+    fn start_test(&mut self, model: String) {
+        if self.testing {
+            return;
+        }
+        if !models::valid_model(&model) {
+            self.status = "Cannot test: expected provider/model".to_string();
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.test_rx = Some(rx);
+        self.testing = true;
+        self.test_model = model.clone();
+        self.test_result = None;
+        self.test_window = true;
+        self.recent_models = models::remember(&model);
+        self.status = format!("Testing {model}…");
+        std::thread::spawn(move || {
+            let _ = tx.send(models::test_connection(&model));
+        });
+    }
+
+    fn drain_test(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.test_rx.take() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(r) => {
+                self.testing = false;
+                self.status = if r.ok {
+                    format!("Connection OK: {}", r.model)
+                } else {
+                    format!("Connection failed: {}", r.model)
+                };
+                self.test_result = Some(r);
+                self.test_window = true;
+            }
+            Err(TryRecvError::Empty) => {
+                self.test_rx = Some(rx);
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
+            Err(TryRecvError::Disconnected) => self.testing = false,
         }
     }
 
@@ -581,8 +635,10 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_measurements(ctx);
         self.drain_models(ctx);
+        self.drain_test(ctx);
         let mut action: Option<Action> = None;
         let mut measure_req: Option<bool> = None;
+        let mut test_req: Option<String> = None;
 
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             let mut picked: Option<usize> = None;
@@ -726,6 +782,40 @@ impl eframe::App for App {
                 }
                 if self.models_loading {
                     ui.spinner().on_hover_text("Detecting reachable models…");
+                }
+
+                let model_now = self.cur().and_then(|p| p.model.clone()).unwrap_or_default();
+                let can_test = models::valid_model(&model_now) && !self.testing;
+                let test_btn = ui
+                    .add_enabled(can_test, egui::Button::new("Test connection"))
+                    .on_hover_text(
+                        "Send a tiny prompt to this model through a minimal isolated config \
+                         (no skills, no MCP, no project instructions). Shows the response, \
+                         latency, tokens and cost.",
+                    )
+                    .on_disabled_hover_text(if self.testing {
+                        "A connection test is already running."
+                    } else {
+                        "Enter a valid provider/model first."
+                    });
+                if test_btn.clicked() {
+                    test_req = Some(model_now);
+                }
+                if let Some(r) = &self.test_result {
+                    let (mark, color) = if r.ok {
+                        ("✓", Color32::from_rgb(90, 180, 110))
+                    } else {
+                        ("✗", Color32::from_rgb(220, 80, 80))
+                    };
+                    ui.label(RichText::new(mark).color(color).strong())
+                        .on_hover_text(format!(
+                            "Last test: {} · {:.1}s · {} in / {} out · ${:.6}",
+                            r.model,
+                            r.elapsed_ms as f64 / 1000.0,
+                            r.input_tokens,
+                            r.output_tokens,
+                            r.cost
+                        ));
                 }
 
                 ui.label("Window").on_hover_text(
@@ -1191,6 +1281,93 @@ impl eframe::App for App {
             }
         });
 
+        if self.test_window {
+            let mut open = true;
+            let mut close = false;
+            let mut retest: Option<String> = None;
+            egui::Window::new("Model connection test")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(true)
+                .default_width(560.0)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    if self.testing {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(format!("Testing {}", self.test_model));
+                        });
+                        ui.label(
+                            "A tiny prompt is sent through a minimal isolated config: no skills, \
+                             no MCP servers, no project instructions. This can take up to 90 \
+                             seconds.",
+                        )
+                        .on_hover_text(
+                            "Runs `opencode run --standalone` with a temporary config directory; \
+                             profiles and the global config are not modified. The temporary \
+                             session is archived and deleted afterwards.",
+                        );
+                    } else if let Some(r) = &self.test_result {
+                        let (head, color) = if r.ok {
+                            ("Connected", Color32::from_rgb(90, 180, 110))
+                        } else {
+                            ("Connection failed", Color32::from_rgb(220, 80, 80))
+                        };
+                        ui.label(RichText::new(head).strong().color(color));
+                        ui.label(format!(
+                            "{}  ·  {:.1}s  ·  {} in / {} out  ·  ${:.6}",
+                            r.model,
+                            r.elapsed_ms as f64 / 1000.0,
+                            r.input_tokens,
+                            r.output_tokens,
+                            r.cost
+                        ))
+                        .on_hover_text(
+                            "Tokens and cost are for the test prompt only; a real session also \
+                             pays the profile's fixed prompt.",
+                        );
+                        ui.separator();
+                        egui::ScrollArea::vertical()
+                            .max_height(220.0)
+                            .show(ui, |ui| {
+                                if r.ok {
+                                    ui.label(RichText::new(r.text.trim()).monospace());
+                                } else {
+                                    ui.label(
+                                        RichText::new(r.error.trim())
+                                            .monospace()
+                                            .color(Color32::from_rgb(220, 80, 80)),
+                                    );
+                                }
+                            });
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            if ui
+                                .button("Test again")
+                                .on_hover_text("Run the same connection test again.")
+                                .clicked()
+                            {
+                                retest = Some(r.model.clone());
+                            }
+                            if ui.button("Close").clicked() {
+                                close = true;
+                            }
+                        });
+                    } else {
+                        ui.label("No result yet.");
+                    }
+                });
+            if close || !open {
+                self.test_window = false;
+            }
+            if let Some(m) = retest {
+                self.start_test(m);
+            }
+        }
+
+        if let Some(m) = test_req {
+            self.start_test(m);
+        }
         if let Some(all) = measure_req {
             self.start_measure(all);
         }

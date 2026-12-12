@@ -412,6 +412,32 @@ record the profile's model too.
 The model list is advisory: a typed string that is not detected is still stored
 and passed to OpenCode unchanged.
 
+### Connection test
+
+`models::test_connection` writes a throw-away config under
+`~/.config/ocstudio/run/probe-<pid>-<time>/`:
+
+```json
+{
+  "permissions": [{ "action": "*", "resource": "*", "effect": "deny" }],
+  "mcp": { "servers": {} }
+}
+```
+
+It then runs, in that directory:
+
+```
+OPENCODE_CONFIG_DIR=<probe> opencode run --standalone --model <model>   --archived --format json --auto "Reply with exactly: OK"
+```
+
+Denying every tool keeps the prompt at the base size (measured 305–657 input
+tokens, versus ~35k with the global catalog) and prevents a test from reading or
+writing anything. The JSONL stream supplies the text, `step_finish` tokens and
+cost; a `provider.*` error event supplies the failure message. The run has a 90 s
+deadline, the archived session is deleted best-effort, and the probe directory is
+removed. The GUI runs it on a thread and shows the outcome in a modal; the CLI
+exposes it as `ocs test-model`.
+
 ## 12. Safety and reversibility
 
 - Generated agents are named `ocstudio-*`; `ocs revert` removes them and the

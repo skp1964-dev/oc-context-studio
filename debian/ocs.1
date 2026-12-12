@@ -39,6 +39,14 @@ Start OpenCode with the profile's config directory and a private server.
 .B revert \fIPROFILE\fP
 Remove the generated agent and runtime directory.
 .TP
+.B models
+List the detected model catalog, or with \fB\-\-recent\fP the recently used
+models. \fB\-\-refresh\fP re-runs detection.
+.TP
+.B test-model \fIMODEL\fP
+Send a tiny prompt to \fIMODEL\fP through a deny-all probe configuration and
+report latency, tokens, cost and the response.
+.TP
 .B profile
 Manage profiles: \fBlist\fP, \fBnew\fP, \fBshow\fP, \fBdelete\fP, \fBset\fP.
 .TP

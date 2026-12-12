@@ -26,6 +26,8 @@ ocstudio   GUI: profile editor, inventory, budget meter, one-click launch
   (stdio or HTTP), cache it, and use measured values in the budget.
 - **Pick models** from a searchable, editable list: the three most recently used
   models, then everything `opencode models` reports.
+- **Test a model** with one click: a tiny prompt through a deny-all probe config
+  proves the credential and model id work, and reports latency, tokens and cost.
 - **Profiles** are plain JSON: a set of skill IDs, a set of MCP servers, a model
   and a context window. Everything not listed is denied.
 - **Two ways to apply**:

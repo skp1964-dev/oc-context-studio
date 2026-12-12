@@ -207,6 +207,33 @@ session/model selector chose. The list is filtered as you type.
 Recents are shared with the CLI: `ocs profile set ... --model` and `ocs apply`
 also record them. Inspect them with `ocs models --recent`.
 
+### Test connection
+
+The **Test connection** button next to the model field is enabled only when a
+syntactically valid `provider/model` is present (both halves non-empty, no
+whitespace). Pressing it sends one tiny prompt through a temporary config that
+denies every tool and every skill, so the probe costs only the base prompt
+(typically ~300–700 tokens, a fraction of a cent) and cannot run tools.
+
+The result window shows:
+
+- **Connected** or **Connection failed**;
+- the model, wall-clock latency, input/output tokens and cost;
+- the model's reply (usually `OK`) or the provider's error message.
+
+The probe uses `opencode run --standalone` with a temporary
+`OPENCODE_CONFIG_DIR`. Your profiles and global config are not modified, the
+session is created archived and deleted afterwards. A test can take up to 90
+seconds on slow providers.
+
+The same check is available from the shell:
+
+```sh
+ocs test-model console-deepseek/deepseek-flash
+```
+
+![Model connection test](screenshot-test-connection.png)
+
 The budget bar turns amber above 55% and red above 80%. The GUI runs measurement
 on a background thread, so costs update while it works.
 
@@ -274,6 +301,7 @@ ocs profile set books \
 ocs scan [--json] [--cwd DIR]
 ocs doctor [PROFILE] [--cwd DIR]
 ocs models [--recent] [--refresh] [--json]
+ocs test-model <provider/model>
 ocs measure [--all] [--server NAME]... [--timeout SECS] [--json] [--cwd DIR]
 ocs budget PROFILE [--json] [--cwd DIR]
 ocs apply PROFILE

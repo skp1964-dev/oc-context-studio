@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Read;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -183,6 +183,281 @@ fn run(bin: &str, args: &[&str], timeout: Duration) -> Result<String> {
     Ok(text)
 }
 
+/// A `provider/model` with both halves non-empty and no whitespace. Variants
+/// (`#high`) are allowed.
+pub fn valid_model(model: &str) -> bool {
+    let model = model.trim();
+    if model.is_empty() || model.chars().any(char::is_whitespace) {
+        return false;
+    }
+    matches!(model.split_once('/'), Some((p, m)) if !p.is_empty() && !m.is_empty())
+}
+
+/// Outcome of a live connection test.
+#[derive(Debug, Clone, Serialize)]
+pub struct TestResult {
+    pub ok: bool,
+    pub model: String,
+    pub elapsed_ms: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cost: f64,
+    pub text: String,
+    pub error: String,
+}
+
+struct Captured {
+    status: Option<ExitStatus>,
+    stdout: String,
+    stderr: String,
+    timed_out: bool,
+}
+
+fn capture(mut cmd: Command, timeout: Duration) -> Captured {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            return Captured {
+                status: None,
+                stdout: String::new(),
+                stderr: format!("spawn failed: {e}"),
+                timed_out: false,
+            }
+        }
+    };
+    let mut out = child.stdout.take().unwrap();
+    let mut err = child.stderr.take().unwrap();
+    let out_reader = thread::spawn(move || {
+        let mut s = String::new();
+        let _ = out.read_to_string(&mut s);
+        s
+    });
+    let err_reader = thread::spawn(move || {
+        let mut s = String::new();
+        let _ = err.read_to_string(&mut s);
+        s
+    });
+
+    let deadline = Instant::now() + timeout;
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    timed_out = true;
+                    break None;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    Captured {
+        status,
+        stdout: out_reader.join().unwrap_or_default(),
+        stderr: err_reader.join().unwrap_or_default(),
+        timed_out,
+    }
+}
+
+fn error_detail(value: &serde_json::Value) -> String {
+    if let Some(message) = value.get("message").and_then(|x| x.as_str()) {
+        return message.to_string();
+    }
+    if let Some(text) = value.as_str() {
+        return text.to_string();
+    }
+    value.to_string()
+}
+
+fn tail(text: &str, limit: usize) -> String {
+    let text = text.trim();
+    if text.chars().count() <= limit {
+        return text.to_string();
+    }
+    let tail: String = text
+        .chars()
+        .rev()
+        .take(limit)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    format!("…{tail}")
+}
+
+/// Send a tiny prompt to `model` with a minimal isolated config: no skills, no
+/// MCP servers, no project instructions. This proves the credential, provider
+/// and model id work without paying for the real catalog.
+pub fn test_connection(model: &str) -> TestResult {
+    let model = model.trim().to_string();
+    if !valid_model(&model) {
+        return TestResult {
+            ok: false,
+            model,
+            elapsed_ms: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            cost: 0.0,
+            text: String::new(),
+            error: "expected provider/model".to_string(),
+        };
+    }
+
+    let dir =
+        studio_root()
+            .join("run")
+            .join(format!("probe-{}-{}", std::process::id(), now_secs()));
+    let _ = fs::create_dir_all(&dir);
+    // Deny every tool: the probe is a pure model call, so the prompt stays
+    // tiny (~650 tokens) and no tool can run during the test.
+    let config = serde_json::json!({
+        "$schema": "https://opencode.ai/config.json",
+        "permissions": [
+            { "action": "*", "resource": "*", "effect": "deny" }
+        ],
+        "mcp": { "servers": {} }
+    });
+    if let Err(e) = fs::write(
+        dir.join("opencode.jsonc"),
+        serde_json::to_string_pretty(&config).unwrap_or_default(),
+    ) {
+        let _ = fs::remove_dir_all(&dir);
+        return TestResult {
+            ok: false,
+            model,
+            elapsed_ms: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            cost: 0.0,
+            text: String::new(),
+            error: format!("cannot write probe config: {e}"),
+        };
+    }
+
+    let bin = opencode_bin();
+    let mut cmd = Command::new(&bin);
+    cmd.current_dir(&dir)
+        .env("OPENCODE_CONFIG_DIR", &dir)
+        .args([
+            "run",
+            "--standalone",
+            "--model",
+            &model,
+            "--archived",
+            "--format",
+            "json",
+            "--auto",
+            "Reply with exactly: OK",
+        ]);
+
+    let start = Instant::now();
+    let captured = capture(cmd, Duration::from_secs(90));
+    let elapsed_ms = start.elapsed().as_millis().min(u64::MAX as u128) as u64;
+
+    let mut text = String::new();
+    let mut error = String::new();
+    let mut session: Option<String> = None;
+    let mut input_tokens = 0u64;
+    let mut output_tokens = 0u64;
+    let mut cost = 0.0f64;
+    let mut finished = 0usize;
+
+    for line in captured.stdout.lines() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if let Some(id) = v.get("sessionID").and_then(|x| x.as_str()) {
+            session = Some(id.to_string());
+        }
+        match v.get("type").and_then(|x| x.as_str()) {
+            Some("text") => {
+                if let Some(t) = v.pointer("/part/text").and_then(|x| x.as_str()) {
+                    if !t.is_empty() {
+                        text = t.to_string();
+                    }
+                }
+            }
+            Some("step_finish") => {
+                finished += 1;
+                if let Some(t) = v.pointer("/part/tokens") {
+                    input_tokens = t
+                        .get("input")
+                        .and_then(|x| x.as_u64())
+                        .unwrap_or(input_tokens);
+                    output_tokens = t
+                        .get("output")
+                        .and_then(|x| x.as_u64())
+                        .unwrap_or(output_tokens);
+                }
+                if let Some(c) = v.pointer("/part/cost").and_then(|x| x.as_f64()) {
+                    cost = c;
+                }
+            }
+            Some("error") => {
+                error = v
+                    .get("error")
+                    .map(error_detail)
+                    .or_else(|| v.pointer("/part/error").map(error_detail))
+                    .unwrap_or_else(|| line.to_string());
+            }
+            _ => {}
+        }
+        if error.is_empty() {
+            if let Some(e) = v.get("error") {
+                error = error_detail(e);
+            }
+        }
+    }
+
+    if captured.timed_out {
+        error = "timed out after 90 s".to_string();
+    } else if error.is_empty() && !captured.status.map(|s| s.success()).unwrap_or(false) {
+        let code = captured
+            .status
+            .map(|s| s.code().map(|c| c.to_string()).unwrap_or_default())
+            .unwrap_or_default();
+        let detail = tail(&captured.stderr, 600);
+        error = if detail.is_empty() {
+            format!("opencode exited with status {code}")
+        } else {
+            format!("opencode exited with status {code}: {detail}")
+        };
+    }
+
+    let ok =
+        error.is_empty() && captured.status.map(|s| s.success()).unwrap_or(false) && finished > 0;
+    if ok && text.is_empty() {
+        text = "(model responded without text)".to_string();
+    }
+
+    if let Some(id) = session {
+        let _ = run(&bin, &["session", "delete", &id], Duration::from_secs(10));
+    }
+    let _ = fs::remove_dir_all(&dir);
+
+    TestResult {
+        ok,
+        model,
+        elapsed_ms,
+        input_tokens,
+        output_tokens,
+        cost,
+        text: tail(&text, 800),
+        error: tail(&error, 1200),
+    }
+}
+
 /// Ask the installed OpenCode which models it can reach.
 pub fn detect() -> Option<Vec<String>> {
     detect_with(&opencode_bin()).ok().filter(|m| !m.is_empty())
@@ -201,6 +476,18 @@ mod tests {
     fn parses_and_dedupes() {
         let text = "a/b\n# comment\n\nc/d\n a/b \nnot-a-model\n";
         assert_eq!(parse_models(text), vec!["a/b", "c/d"]);
+    }
+
+    #[test]
+    fn model_names_are_validated() {
+        assert!(valid_model("provider/model"));
+        assert!(valid_model("console-openrouter/aion-labs/aion-3.5"));
+        assert!(valid_model("provider/model#high"));
+        assert!(!valid_model("model-only"));
+        assert!(!valid_model("/model"));
+        assert!(!valid_model("provider/"));
+        assert!(!valid_model("provider/model extra"));
+        assert!(!valid_model("  "));
     }
 
     #[test]

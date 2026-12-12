@@ -46,6 +46,8 @@ enum Cmd {
         #[arg(long)]
         cwd: Option<PathBuf>,
     },
+    /// Test a model connection with a tiny isolated prompt.
+    TestModel { model: String },
     /// Show detected models or the recently used list.
     Models {
         /// Print the recent models instead of the detected catalog.
@@ -204,6 +206,28 @@ fn run() -> Result<()> {
                         None => println!("{name:<22} {:>6} {:>7}  ok", m.tokens, m.chars),
                     }
                 }
+            }
+        }
+        Cmd::TestModel { model } => {
+            if !ocstudio_core::models::valid_model(&model) {
+                bail!("expected provider/model (for example deepseek/deepseek-flash)");
+            }
+            println!("testing {model} with a minimal isolated config...");
+            let r = ocstudio_core::models::test_connection(&model);
+            if r.ok {
+                println!(
+                    "OK  {}  {:.1}s  {} in / {} out  ${:.6}",
+                    r.model,
+                    r.elapsed_ms as f64 / 1000.0,
+                    r.input_tokens,
+                    r.output_tokens,
+                    r.cost
+                );
+                if !r.text.trim().is_empty() {
+                    println!("response: {}", r.text.trim());
+                }
+            } else {
+                bail!("connection failed: {}", r.error);
             }
         }
         Cmd::Models {

@@ -78,6 +78,11 @@ docs/                          DESIGN.md, USERGUIDE+TUTORIAL.md
 8. **The model list is advisory.** `models.rs` caches `opencode models` output;
    free-typed provider/model strings must be accepted unchanged. Recents are
    capped at 8 and the picker shows the first 3.
+9. **Connection tests must stay isolated and cheap.** The probe config denies
+   every permission (`action: "*"`), has no MCP servers, runs with
+   `OPENCODE_CONFIG_DIR` + `--standalone`, uses `--archived`, and is deleted
+   afterwards. Never test against the global config or the selected profile's
+   runtime: that would pay the full catalog and could run tools.
 
 ## Adding a feature
 
@@ -166,8 +171,12 @@ screenshot if layout changed.
 - **Model popup focus.** The combo must use
   `PopupCloseBehavior::CloseOnClickOutside`, otherwise clicking the text field
   closes it. Close it programmatically with `ui.memory_mut(|m| m.close_popup())`.
-- **Never block the render loop.** Model detection and MCP measurement run on
-  threads with `mpsc`; drain them in `update` and request repaints.
+- **Never block the render loop.** Model detection, connection tests and MCP
+  measurement run on threads with `mpsc`; drain them in `update` and request
+  repaints.
+- **Parser drift in test output.** The probe consumes `opencode run --format
+  json` JSONL (`text`, `step_finish`, `error`). Keep the parser tolerant and
+  surface `error.message`, not the whole event.
 - **Measurement side effects.** Send only `initialize`; never call tools. Kill
   child processes on timeout and close stdin.
 - **Do not commit** `target/`, `~/.config/ocstudio`, or screenshots of a user's
