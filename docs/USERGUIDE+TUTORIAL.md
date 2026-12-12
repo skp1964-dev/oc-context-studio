@@ -318,6 +318,7 @@ The Skills tab has an **Add skill…** button. The Source field accepts:
 | Local directory containing `SKILL.md` | `/home/me/skills/review` |
 | Local Markdown file | `~/Downloads/SKILL.md` |
 | HTTPS URL to `SKILL.md` | `https://example.com/skills/review/SKILL.md` |
+| OpenCode HTTP catalog (`index.json`) | `https://example.com/.well-known/skills/index.json` |
 | GitHub repository or subdirectory | `github:owner/repo` or `github:owner/repo/skills/review` |
 
 The id defaults to the source name, slugified; override it in the dialog. The
@@ -367,6 +368,24 @@ ocs mcp remove my-server
 
 For local commands, arguments are split on spaces; quoting is not interpreted.
 
+### Exporting a managed server to the global config
+
+Managed servers are profile-only by default. To make one known to plain
+OpenCode as well:
+
+```sh
+ocs mcp export my-server              # adds it disabled (no context cost)
+ocs mcp export my-server --enable     # adds it enabled
+ocs mcp export my-server --force      # replace an existing entry
+```
+
+The editor writes only `mcp.servers.<name>` in `opencode.jsonc`, preserves
+comments, validates the result with a JSONC parser and backs the original up to
+`~/.config/opencode/backups/export-<timestamp>/`. Exporting disabled is the safe
+default: the server is listed but does not connect or add instructions until you
+enable it or select it in a profile. In the GUI, managed servers have a small
+`export` button in the MCP tab.
+
 ## 7. CLI reference
 
 ```
@@ -378,6 +397,7 @@ ocs skill list
 ocs skill remove ID
 ocs mcp add-remote NAME --url URL [--header K=V]... [--force]
 ocs mcp add-local NAME [--env K=V]... [--cwd DIR] [--force] -- CMD [ARGS...]
+ocs mcp export NAME [--enable] [--force]
 ocs mcp list
 ocs mcp remove NAME
 ocs test-model <provider/model>

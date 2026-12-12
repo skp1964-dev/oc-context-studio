@@ -1,6 +1,7 @@
 use anyhow::Result;
 use eframe::egui;
 use egui::{Color32, RichText};
+use ocstudio_core::config_edit;
 use ocstudio_core::doctor::{doctor, Level};
 use ocstudio_core::library::{self, InstalledSkill};
 use ocstudio_core::measure::{self, Measurement};
@@ -52,7 +53,7 @@ enum OnboardKind {
 }
 
 enum OnboardMsg {
-    Skill(Result<InstalledSkill, String>),
+    Skill(Result<Vec<InstalledSkill>, String>),
     Mcp(Result<String, String>),
 }
 
@@ -355,7 +356,7 @@ impl App {
                 state.error = false;
                 state.result = None;
                 std::thread::spawn(move || {
-                    let r = library::add_skill(&source, id.as_deref(), force)
+                    let r = library::add_skills(&source, id.as_deref(), force)
                         .map_err(|e| format!("{e:#}"));
                     let _ = tx.send(OnboardMsg::Skill(r));
                 });
@@ -424,26 +425,35 @@ impl App {
         };
         match rx.try_recv() {
             Ok(msg) => match msg {
-                OnboardMsg::Skill(Ok(skill)) => {
+                OnboardMsg::Skill(Ok(skills)) => {
                     self.rescan_after_onboard();
                     if let Some(p) = self.cur_mut() {
-                        if !p.skills.contains(&skill.id) {
-                            p.skills.push(skill.id.clone());
+                        for skill in &skills {
+                            if !p.skills.contains(&skill.id) {
+                                p.skills.push(skill.id.clone());
+                            }
                         }
                     }
                     self.dirty = true;
-                    self.status = format!("Onboarded skill {}", skill.id);
+                    self.status = format!("Onboarded {} skill(s)", skills.len());
                     if let Some(o) = &mut self.onboard {
                         o.busy = false;
                         o.error = false;
-                        o.result = Some(format!(
-                            "Installed '{}' ({} files, {} bytes)
-{}",
-                            skill.id,
-                            skill.files,
-                            skill.bytes,
-                            skill.path.display()
-                        ));
+                        o.result = Some(
+                            skills
+                                .iter()
+                                .map(|s| {
+                                    format!(
+                                        "Installed '{}' ({} files, {} bytes)\n{}",
+                                        s.id,
+                                        s.files,
+                                        s.bytes,
+                                        s.path.display()
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n\n"),
+                        );
                     }
                 }
                 OnboardMsg::Skill(Err(e)) => {
@@ -915,6 +925,7 @@ impl eframe::App for App {
         let mut action: Option<Action> = None;
         let mut measure_req: Option<bool> = None;
         let mut test_req: Option<String> = None;
+        let mut export_req: Option<String> = None;
 
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             let mut picked: Option<usize> = None;
@@ -1451,6 +1462,27 @@ impl eframe::App for App {
                                             "Local stdio MCP server."
                                         },
                                     );
+                                    if s.source == "managed" {
+                                        ui.small(RichText::new("[managed]").color(
+                                            Color32::from_rgb(90, 180, 110),
+                                        ))
+                                        .on_hover_text(
+                                            "Onboarded into ~/.config/ocstudio/library; the global \
+                                             OpenCode config is unchanged.",
+                                        );
+                                        if ui
+                                            .small_button("export")
+                                            .on_hover_text(
+                                                "Copy this server into the global OpenCode config as \
+                                                 disabled (no context cost). The config is backed up \
+                                                 first; use the CLI with --force to replace an \
+                                                 existing entry or --enable to activate it.",
+                                            )
+                                            .clicked()
+                                        {
+                                            export_req = Some(s.name.clone());
+                                        }
+                                    }
                                     let cost = if s.measured {
                                         format!("{:>5}t", s.tokens)
                                     } else {
@@ -1823,6 +1855,14 @@ impl eframe::App for App {
             }
         }
 
+        if let Some(name) = export_req {
+            match config_edit::export_mcp(&name, false, false) {
+                Ok(path) => {
+                    self.status = format!("Exported {name} to {} (disabled)", path.display());
+                }
+                Err(e) => self.status = format!("Export failed: {e:#}"),
+            }
+        }
         if let Some(m) = test_req {
             self.start_test(m);
         }

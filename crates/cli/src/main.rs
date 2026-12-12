@@ -144,6 +144,15 @@ enum McpCmd {
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
+    /// Copy a managed server into the global OpenCode config (disabled by default).
+    Export {
+        name: String,
+        /// Export it enabled instead of disabled.
+        #[arg(long)]
+        enable: bool,
+        #[arg(long)]
+        force: bool,
+    },
     /// List managed MCP servers.
     List,
     /// Remove a managed MCP server.
@@ -281,19 +290,25 @@ fn run() -> Result<()> {
         }
         Cmd::Skill { cmd } => match cmd {
             SkillCmd::Add { source, id, force } => {
-                let installed = ocstudio_core::library::add_skill(&source, id.as_deref(), force)?;
-                println!(
-                    "installed {} ({} files, {} bytes)\n  {}\n  from {}",
-                    installed.id,
-                    installed.files,
-                    installed.bytes,
-                    installed.path.display(),
-                    installed.source
-                );
-                println!(
-                    "select it with: ocs profile set <profile> --add-skill {}",
-                    installed.id
-                );
+                let installed = ocstudio_core::library::add_skills(&source, id.as_deref(), force)?;
+                for skill in &installed {
+                    println!(
+                        "installed {} ({} files, {} bytes)\n  {}\n  from {}",
+                        skill.id,
+                        skill.files,
+                        skill.bytes,
+                        skill.path.display(),
+                        skill.source
+                    );
+                }
+                if installed.len() == 1 {
+                    println!(
+                        "select it with: ocs profile set <profile> --add-skill {}",
+                        installed[0].id
+                    );
+                } else {
+                    println!("installed {} skills from the catalog", installed.len());
+                }
             }
             SkillCmd::List => {
                 for (id, path) in ocstudio_core::library::list_skills() {
@@ -328,6 +343,18 @@ fn run() -> Result<()> {
                 let cfg = ocstudio_core::library::local_config(command, env, cwd)?;
                 ocstudio_core::library::add_mcp(&name, cfg, force)?;
                 println!("added local MCP server {name}");
+            }
+            McpCmd::Export {
+                name,
+                enable,
+                force,
+            } => {
+                let path = ocstudio_core::config_edit::export_mcp(&name, enable, force)?;
+                println!(
+                    "exported {name} to {} ({})",
+                    path.display(),
+                    if enable { "enabled" } else { "disabled" }
+                );
             }
             McpCmd::List => {
                 for (name, cfg) in ocstudio_core::library::mcp_library().servers {

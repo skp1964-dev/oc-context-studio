@@ -49,7 +49,8 @@ used for inventory tests. `OPENCODE_BIN` overrides the launched binary.
 crates/core/src/inventory.rs   skill roots, frontmatter, config parsing, deny matching
 crates/core/src/measure.rs     MCP initialize probes (stdio + HTTP), cache
 crates/core/src/models.rs      opencode models discovery, cache, recent models
-crates/core/src/library.rs     managed skill/MCP onboarding
+crates/core/src/library.rs     managed skill/MCP onboarding, HTTP catalogs
+crates/core/src/config_edit.rs comment-preserving JSONC export to global config
 crates/core/src/profile.rs     Profile schema, presets, ordered rules, budget
 crates/core/src/apply.rs       agent Markdown, runtime config, launch
 crates/core/src/doctor.rs      findings
@@ -86,7 +87,13 @@ docs/                          DESIGN.md, USERGUIDE+TUTORIAL.md
    write the user's global `opencode.jsonc` from an install. The library is
    merged into the inventory and runtime configs, not into default sessions.
    Cap skill trees (5 MB/500 files), skip symlinks, and keep `mcp.json` at 0600.
-10. **Connection tests must stay isolated and cheap.** The probe config denies
+   Catalog installs download every entry's files under the same caps; reject
+   unsafe relative paths.
+10. **Global export goes through `config_edit`.** It must validate the edited
+    document with `json5`, verify the server is present, back the original up,
+    and write atomically. Exports default to `disabled: true` to avoid context
+    and connection cost.
+11. **Connection tests must stay isolated and cheap.** The probe config denies
    every permission (`action: "*"`), has no MCP servers, runs with
    `OPENCODE_CONFIG_DIR` + `--standalone`, uses `--archived`, and is deleted
    afterwards. Never test against the global config or the selected profile's
@@ -186,6 +193,9 @@ screenshot if layout changed.
   never from the staging directory (`~/.config/ocstudio/tmp/skill`). Resolve
   `~` before reading local paths and never interpolate user input into a shell:
   `git` and `curl` are invoked with argument vectors.
+- **JSONC export.** Do not rewrite the whole config or drop comments. The editor
+  walks strings/comments and only touches `mcp.servers.<name>`; if a test fails,
+  fix the walker rather than falling back to `serde_json` serialization.
 - **Parser drift in test output.** The probe consumes `opencode run --format
   json` JSONL (`text`, `step_finish`, `error`). Keep the parser tolerant and
   surface `error.message`, not the whole event.

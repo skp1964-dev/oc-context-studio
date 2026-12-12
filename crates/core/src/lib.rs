@@ -1,4 +1,5 @@
 pub mod apply;
+pub mod config_edit;
 pub mod doctor;
 pub mod inventory;
 pub mod library;

@@ -321,7 +321,8 @@ library/
 └── mcp.json                # { "servers": { name: <OpenCode server config> } }
 ```
 
-Skills are installed from a local directory/file, an HTTPS `SKILL.md`, or
+Skills are installed from a local directory/file, an HTTPS `SKILL.md`, an OpenCode
+HTTP catalog (`index.json`, all entries, `<base>/<name>/<file>` downloads), or
 `github:owner/repo[/path]` (shallow clone). Installation stages into
 `~/.config/ocstudio/tmp`, validates the frontmatter description, caps the tree
 at 5 MB / 500 files, and never follows symlinks out of the source. The default id
@@ -342,6 +343,22 @@ Integration is deliberately one-way:
 
 This keeps onboarding safe and reversible: deleting a directory or an entry in
 `mcp.json` removes the item, and no global configuration has to be unwound.
+
+### Exporting to the global config
+
+`config_edit.rs` is a small comment-preserving JSONC editor used by
+`ocs mcp export` and the MCP tab's `export` button. It locates `mcp.servers`
+(or creates `mcp`/`servers` when missing), inserts the server block, optionally
+replaces an existing entry (`--force`), and validates the whole document with
+`json5` before writing. The original file is copied to
+`~/.config/opencode/backups/export-<timestamp>/` first. Exports are written
+disabled unless `--enable` is given, so a global export does not add context
+cost or a connection by itself.
+
+The editor only understands the structural subset it needs (objects, arrays,
+strings, comments); scalar values are skipped while walking. It is unit-tested
+for insertion into empty/root/`mcp`-only/`mcp.servers` documents, duplicate
+replacement and comment preservation.
 
 ## 10. Applying a profile
 

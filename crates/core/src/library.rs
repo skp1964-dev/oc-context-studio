@@ -265,8 +265,148 @@ fn find_one_skill(root: &Path, depth: usize) -> Option<PathBuf> {
     }
 }
 
-/// Install a skill from a local path, an HTTPS URL or `github:owner/repo[/path]`.
-pub fn add_skill(source: &str, id: Option<&str>, force: bool) -> Result<InstalledSkill> {
+#[derive(Debug, Deserialize)]
+struct Catalog {
+    skills: Vec<CatalogSkill>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CatalogSkill {
+    name: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    version: Option<String>,
+    files: Vec<String>,
+}
+
+fn safe_relative(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.contains('\\')
+        && !path.contains('\0')
+        && path
+            .split('/')
+            .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+}
+
+fn download(url: &str, max_bytes: u64) -> Result<String> {
+    let mut cmd = Command::new("curl");
+    cmd.args([
+        "-fsSL",
+        "--max-time",
+        "30",
+        "--max-filesize",
+        &max_bytes.to_string(),
+        url,
+    ]);
+    let (ok, body, err) = run(cmd, Duration::from_secs(40))?;
+    if !ok {
+        bail!("download failed: {}", err.trim());
+    }
+    if body.len() as u64 > max_bytes {
+        bail!("download exceeds {max_bytes} bytes");
+    }
+    Ok(body)
+}
+
+/// Download and install every skill in an OpenCode HTTP catalog (`index.json`).
+fn install_catalog(
+    tmp: &Path,
+    source: &str,
+    catalog: Catalog,
+    id: Option<&str>,
+    force: bool,
+) -> Result<Vec<InstalledSkill>> {
+    if catalog.skills.is_empty() {
+        bail!("catalog has no skills");
+    }
+    if id.is_some() && catalog.skills.len() > 1 {
+        bail!("an explicit id is only allowed for a catalog with a single skill");
+    }
+    let base = source.trim_end_matches('/');
+    let base = base.strip_suffix("index.json").unwrap_or(base);
+    let base = base.trim_end_matches('/');
+
+    let mut staged: Vec<(PathBuf, String)> = Vec::new();
+    for entry in catalog.skills {
+        let name = slug(&entry.name);
+        if !valid_name(&name) {
+            bail!("invalid skill name in catalog: {}", entry.name);
+        }
+        if entry.files.is_empty() {
+            bail!("catalog entry {name} has no files");
+        }
+        let flat = format!("{}.md", entry.name);
+        if !entry.files.iter().any(|f| f == "SKILL.md" || f == &flat) {
+            bail!("catalog entry {name} must list SKILL.md or {flat}");
+        }
+        let stage = tmp.join("catalog").join(&name);
+        fs::create_dir_all(&stage)?;
+        let mut files = 0usize;
+        let mut bytes = 0u64;
+        for file in &entry.files {
+            if !safe_relative(file) {
+                bail!("unsafe path in catalog entry {name}: {file}");
+            }
+            let url = format!("{base}/{}/{}", entry.name, file);
+            let body = download(&url, MAX_DOWNLOAD_BYTES)?;
+            files += 1;
+            bytes += body.len() as u64;
+            if files > MAX_SKILL_FILES || bytes > MAX_SKILL_BYTES {
+                bail!("skill {name} exceeds size limits");
+            }
+            let dest = stage.join(file);
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(dest, body)?;
+        }
+        let skill_md = stage.join("SKILL.md");
+        if !skill_md.is_file() {
+            let flat_file = stage.join(&flat);
+            if flat_file.is_file() {
+                fs::copy(&flat_file, &skill_md)?;
+            }
+        }
+        if !has_description(&skill_md) {
+            bail!("catalog entry {name} has no description in SKILL.md/{flat} frontmatter");
+        }
+        let final_id = id.map(slug).unwrap_or_else(|| name.clone());
+        staged.push((stage, final_id));
+    }
+
+    for (_, final_id) in &staged {
+        let dest = skills_dir().join(final_id);
+        if dest.exists() && !force {
+            bail!("skill '{final_id}' already exists (use force to replace it)");
+        }
+    }
+
+    fs::create_dir_all(skills_dir())?;
+    let mut out = Vec::new();
+    for (stage, final_id) in staged {
+        let files = count_files(&stage);
+        let bytes = count_bytes(&stage);
+        let dest = skills_dir().join(&final_id);
+        if dest.exists() {
+            fs::remove_dir_all(&dest)?;
+        }
+        fs::rename(&stage, &dest)?;
+        out.push(InstalledSkill {
+            id: final_id,
+            path: dest,
+            source: source.to_string(),
+            files,
+            bytes,
+        });
+    }
+    let _ = fs::remove_dir_all(tmp);
+    Ok(out)
+}
+
+/// Install one or more skills from a local path, an HTTPS URL, a catalog URL
+/// (`index.json`) or `github:owner/repo[/path]`.
+pub fn add_skills(source: &str, id: Option<&str>, force: bool) -> Result<Vec<InstalledSkill>> {
     let source = source.trim();
     if source.is_empty() {
         bail!("source is empty");
@@ -323,24 +463,14 @@ pub fn add_skill(source: &str, id: Option<&str>, force: bool) -> Result<Installe
         copy_tree(&skill_root, &stage, &mut files, &mut bytes, 0)?;
         source_label = source.to_string();
     } else if source.starts_with("http://") || source.starts_with("https://") {
-        let mut cmd = Command::new("curl");
-        cmd.args([
-            "-fsSL",
-            "--max-time",
-            "30",
-            "--max-filesize",
-            &MAX_DOWNLOAD_BYTES.to_string(),
-            source,
-        ]);
-        let (ok, body, err) = run(cmd, Duration::from_secs(40))?;
-        if !ok {
-            bail!("download failed: {}", err.trim());
-        }
-        if body.len() as u64 > MAX_DOWNLOAD_BYTES {
-            bail!("download exceeds {MAX_DOWNLOAD_BYTES} bytes");
+        let body = download(source, MAX_DOWNLOAD_BYTES)?;
+        if let Ok(catalog) = serde_json::from_str::<Catalog>(&body) {
+            if !catalog.skills.is_empty() {
+                return install_catalog(&tmp, source, catalog, id, force);
+            }
         }
         if !body.starts_with("---") {
-            bail!("URL does not look like a SKILL.md (missing frontmatter)");
+            bail!("URL is neither a SKILL.md nor a JSON skill catalog");
         }
         fs::write(stage.join("SKILL.md"), body)?;
         source_label = source.to_string();
@@ -402,13 +532,13 @@ pub fn add_skill(source: &str, id: Option<&str>, force: bool) -> Result<Installe
     }
     fs::rename(&stage, &dest)?;
     let _ = fs::remove_dir_all(&tmp);
-    Ok(InstalledSkill {
+    Ok(vec![InstalledSkill {
         id,
         path: dest,
         source: source_label,
         files,
         bytes,
-    })
+    }])
 }
 
 fn count_files(dir: &Path) -> usize {

@@ -28,8 +28,9 @@ ocstudio   GUI: profile editor, inventory, budget meter, one-click launch
   models, then everything `opencode models` reports.
 - **Test a model** with one click: a tiny prompt through a deny-all probe config
   proves the credential and model id work, and reports latency, tokens and cost.
-- **Onboard skills and MCP servers** from a local path, an HTTPS URL or a GitHub
-  repository into a managed library, then enable them per profile.
+- **Onboard skills and MCP servers** from a local path, an HTTPS URL, a GitHub
+  repository or an OpenCode HTTP catalog into a managed library, then enable
+  them per profile; export managed servers to the global config on demand.
 - **Profiles** are plain JSON: a set of skill IDs, a set of MCP servers, a model
   and a context window. Everything not listed is denied.
 - **Two ways to apply**:
