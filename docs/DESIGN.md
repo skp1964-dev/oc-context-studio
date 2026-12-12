@@ -136,6 +136,7 @@ daemon, no database, no hidden state.
 |---|---|
 | `inventory.rs` | skill roots, frontmatter, dedupe, config parsing, instruction files, global deny matching |
 | `measure.rs` | MCP `initialize` probes over stdio and HTTP, cache |
+| `models.rs` | `opencode models` discovery, model cache, recent-model list |
 | `profile.rs` | profile schema, presets, ordered permission rules, budget |
 | `apply.rs` | agent Markdown, isolated runtime config, launch |
 | `doctor.rs` | heuristics for waste and misconfiguration |
@@ -374,7 +375,8 @@ choices, not accounts.
 Immediate-mode egui (eframe 0.31) with no async runtime.
 
 - Top bar: profile picker, New/Clone/Delete, Refresh, Save/Apply/Launch/Revert,
-  name, model, window with presets.
+  name, model, window with presets. Every control carries a explanatory tooltip
+  (what it changes, what it costs, and the relevant file path).
 - Left: profile list with counts; inventory summary.
 - Center tabs:
   - **Skills** — checkbox + exact cost + source + "denied globally" tag;
@@ -390,6 +392,25 @@ Immediate-mode egui (eframe 0.31) with no async runtime.
 Measurement runs on a `std::thread` with an `mpsc` channel; the UI drains results
 with `try_recv` and requests a repaint every 250 ms. Server costs update live, so
 the budget moves as probes complete. No blocking of the render loop.
+
+### Model picker
+
+`models.rs` runs `opencode models` (honouring `OPENCODE_BIN`) with a 10 s
+deadline, parses one `provider/model` per line, dedupes, and caches the result in
+`models.json`. The GUI loads the cache synchronously (so the picker is populated
+before the first frame completes) and refreshes the list on a background thread.
+
+The picker is an `egui::ComboBox` configured with
+`PopupCloseBehavior::CloseOnClickOutside`, so the embedded `TextEdit` stays
+focused while typing. Contents, in order: free-text field, clear button,
+separator, the three most recent models, separator, then the detected catalog
+(filtered by the typed text, capped at 300 rows). Selecting or pressing Enter
+writes the profile and records the model in `recent_models.json`
+(`push_recent`, cap 8, first three displayed). `Save`, `Apply` and `Launch`
+record the profile's model too.
+
+The model list is advisory: a typed string that is not detected is still stored
+and passed to OpenCode unchanged.
 
 ## 12. Safety and reversibility
 

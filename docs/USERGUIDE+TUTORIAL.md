@@ -169,7 +169,8 @@ ocstudio --profile work --tab mcp
 ```
 
 - **Top bar** — profile picker, New/Clone/Delete, Refresh, Save, Apply, Launch,
-  Revert; name, model and context window (32k/128k/200k/1M presets).
+  Revert; name, model and context window (32k/128k/200k/1M presets). Every
+  control has a tooltip; hover for what it does and what it costs.
 - **Left panel** — profiles with skill/server counts; inventory summary.
 - **Skills tab** — checkbox per skill, exact cost, source root, `denied globally`
   tag, filter, All/None.
@@ -186,6 +187,25 @@ turn them back on.
   add extra files per profile.
 - **Findings tab** — the same checks as `ocs doctor`.
 - **Bottom bar** — budget vs window with a colored bar and the breakdown.
+
+### Model picker
+
+The model field is an editable dropdown, not a plain text box:
+
+1. type any `provider/model` and press Enter (free text always wins);
+2. the first three entries are the models most recently **saved, applied,
+   launched or selected** in OC Context Studio;
+3. a separator follows, then the models detected from
+   `opencode models` — the providers and accounts the installed OpenCode can
+   actually reach;
+4. a `refresh` action re-runs detection; the list is also refreshed in the
+   background at startup and cached in `~/.config/ocstudio/models.json`.
+
+`Use provider default` clears the model so the session keeps whatever the
+session/model selector chose. The list is filtered as you type.
+
+Recents are shared with the CLI: `ocs profile set ... --model` and `ocs apply`
+also record them. Inspect them with `ocs models --recent`.
 
 The budget bar turns amber above 55% and red above 80%. The GUI runs measurement
 on a background thread, so costs update while it works.
@@ -253,6 +273,7 @@ ocs profile set books \
 ```
 ocs scan [--json] [--cwd DIR]
 ocs doctor [PROFILE] [--cwd DIR]
+ocs models [--recent] [--refresh] [--json]
 ocs measure [--all] [--server NAME]... [--timeout SECS] [--json] [--cwd DIR]
 ocs budget PROFILE [--json] [--cwd DIR]
 ocs apply PROFILE
@@ -299,6 +320,8 @@ startup time.
 |---|---|
 | `~/.config/ocstudio/profiles/*.json` | profile definitions (edit or version them) |
 | `~/.config/ocstudio/measurements.json` | cached MCP instruction costs |
+| `~/.config/ocstudio/models.json` | detected model list (cache) |
+| `~/.config/ocstudio/recent_models.json` | recently used models (first three are shown) |
 | `~/.config/ocstudio/runtime/<name>/` | generated isolated config for launches |
 | `~/.config/opencode/agents/ocstudio-*.md` | generated soft agents |
 | `~/.local/share/applications/ocstudio.desktop` | menu entry |

@@ -24,6 +24,8 @@ ocstudio   GUI: profile editor, inventory, budget meter, one-click launch
   and all instruction files. Token counts are `chars / 4`.
 - **Measure** MCP instruction cost with a real JSON-RPC `initialize` probe
   (stdio or HTTP), cache it, and use measured values in the budget.
+- **Pick models** from a searchable, editable list: the three most recently used
+  models, then everything `opencode models` reports.
 - **Profiles** are plain JSON: a set of skill IDs, a set of MCP servers, a model
   and a context window. Everything not listed is denied.
 - **Two ways to apply**:

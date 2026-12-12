@@ -15,6 +15,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test                     # core unit tests
 ./target/release/ocs scan      # smoke test against the real machine
+./target/release/ocs models    # detected provider/model list
 make install                   # ~/.local/bin
 make install-desktop           # menu entry + icon
 ```
@@ -45,6 +46,7 @@ used for inventory tests. `OPENCODE_BIN` overrides the launched binary.
 ```
 crates/core/src/inventory.rs   skill roots, frontmatter, config parsing, deny matching
 crates/core/src/measure.rs     MCP initialize probes (stdio + HTTP), cache
+crates/core/src/models.rs      opencode models discovery, cache, recent models
 crates/core/src/profile.rs     Profile schema, presets, ordered rules, budget
 crates/core/src/apply.rs       agent Markdown, runtime config, launch
 crates/core/src/doctor.rs      findings
@@ -73,6 +75,9 @@ docs/                          DESIGN.md, USERGUIDE+TUTORIAL.md
    require migrations.
 7. **`scripts`/paths in the runtime config are absolute.** `~` is expanded by
    the helper, not by the shell.
+8. **The model list is advisory.** `models.rs` caches `opencode models` output;
+   free-typed provider/model strings must be accepted unchanged. Recents are
+   capped at 8 and the picker shows the first 3.
 
 ## Adding a feature
 
@@ -158,6 +163,11 @@ screenshot if layout changed.
   `DragValue::range` depend on it; bump deliberately and rebuild the GUI.
 - **The GUI borrow checker.** Do not mutate `self` while iterating
   `self.profiles` — collect the index, then call `select`.
+- **Model popup focus.** The combo must use
+  `PopupCloseBehavior::CloseOnClickOutside`, otherwise clicking the text field
+  closes it. Close it programmatically with `ui.memory_mut(|m| m.close_popup())`.
+- **Never block the render loop.** Model detection and MCP measurement run on
+  threads with `mpsc`; drain them in `update` and request repaints.
 - **Measurement side effects.** Send only `initialize`; never call tools. Kill
   child processes on timeout and close stdin.
 - **Do not commit** `target/`, `~/.config/ocstudio`, or screenshots of a user's

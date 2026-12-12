@@ -3,6 +3,7 @@ use eframe::egui;
 use egui::{Color32, RichText};
 use ocstudio_core::doctor::{doctor, Level};
 use ocstudio_core::measure::{self, Measurement};
+use ocstudio_core::models;
 use ocstudio_core::{apply, inventory, profile, Inventory, Profile};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -66,11 +67,20 @@ struct App {
     cwd: PathBuf,
     measure_rx: Option<Receiver<MeasureMsg>>,
     measuring: bool,
+    models: Vec<String>,
+    recent_models: Vec<String>,
+    models_rx: Option<Receiver<Vec<String>>>,
+    models_loading: bool,
+    models_updated: Option<u64>,
+    model_filter: String,
+    model_popup_open: bool,
 }
 
 impl App {
     fn new(_cc: &eframe::CreationContext<'_>) -> Self {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let cache = models::load_cache();
+        let recent = models::load_recent();
         let mut app = App {
             inv: inventory::scan(&cwd),
             profiles: Vec::new(),
@@ -84,6 +94,13 @@ impl App {
             cwd,
             measure_rx: None,
             measuring: false,
+            models: cache.models,
+            recent_models: recent.models,
+            models_rx: None,
+            models_loading: false,
+            models_updated: (cache.updated > 0).then_some(cache.updated),
+            model_filter: String::new(),
+            model_popup_open: false,
         };
         app.reload_profiles();
         if app.profiles.is_empty() {
@@ -93,7 +110,6 @@ impl App {
             let mut lean = Profile::lean(&app.inv);
             lean.name = "lean".into();
             lean.description = "No MCP, three skills - for small windows".into();
-            lean.model_context = 32_000;
             let _ = profile::save(&full);
             let _ = profile::save(&lean);
             app.reload_profiles();
@@ -117,14 +133,16 @@ impl App {
             .position(|a| a == "--profile")
             .and_then(|i| args.get(i + 1))
             .cloned();
+        let mut selected = 0;
         if let Some(name) = want {
             if let Some(i) = app.profiles.iter().position(|p| p.name == name) {
-                app.select(i);
-                return app;
+                selected = i;
+            } else {
+                app.status = format!("Profile '{name}' not found; selected the first one");
             }
-            app.status = format!("Profile '{name}' not found; selected the first one");
         }
-        app.select(0);
+        app.select(selected);
+        app.refresh_models();
         app
     }
 
@@ -138,6 +156,8 @@ impl App {
             self.name_draft = p.name.clone();
             self.status.clear();
             self.dirty = false;
+            self.model_filter.clear();
+            self.model_popup_open = false;
         }
     }
 
@@ -147,6 +167,186 @@ impl App {
 
     fn cur_mut(&mut self) -> Option<&mut Profile> {
         self.current.and_then(move |i| self.profiles.get_mut(i))
+    }
+
+    fn refresh_models(&mut self) {
+        if self.models_loading {
+            return;
+        }
+        self.models_loading = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.models_rx = Some(rx);
+        std::thread::spawn(move || {
+            let found = models::detect().unwrap_or_default();
+            if !found.is_empty() {
+                let _ = models::save_cache(&found);
+            }
+            let _ = tx.send(found);
+        });
+    }
+
+    fn drain_models(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.models_rx.take() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(found) => {
+                self.models_loading = false;
+                if !found.is_empty() {
+                    self.models = found;
+                    self.models_updated = Some(models::now_secs());
+                } else if self.models.is_empty() {
+                    self.status = "No models detected; type provider/model manually".to_string();
+                }
+            }
+            Err(TryRecvError::Empty) => {
+                self.models_rx = Some(rx);
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
+            Err(TryRecvError::Disconnected) => self.models_loading = false,
+        }
+    }
+
+    /// Editable model selector: free text, the three most recent models, then
+    /// the detected catalog. Returns true when a re-detection was requested.
+    fn model_picker(&mut self, ui: &mut egui::Ui) -> bool {
+        let current = self.cur().and_then(|p| p.model.clone()).unwrap_or_default();
+        let shown = if current.trim().is_empty() {
+            "(provider default)".to_string()
+        } else {
+            current.clone()
+        };
+        let mut typed: Option<String> = None;
+        let mut picked: Option<Option<String>> = None;
+        let mut refresh = false;
+        let was_open = self.model_popup_open;
+        let mut filter = if was_open {
+            self.model_filter.clone()
+        } else {
+            String::new()
+        };
+
+        let combo = egui::ComboBox::from_id_salt("model-picker")
+            .selected_text(RichText::new(shown).monospace())
+            .width(260.0)
+            .height(380.0)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show_ui(ui, |ui| {
+                ui.set_min_width(450.0);
+                ui.label(RichText::new("Provider / model").small().strong())
+                    .on_hover_text(
+                        "Free text. Any provider/model OpenCode accepts can be typed, even \
+                         when it is not in the detected list. Press Enter to commit.",
+                    );
+                let mut draft = current.clone();
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut draft)
+                        .hint_text("provider/model")
+                        .desired_width(430.0),
+                );
+                if resp.changed() {
+                    typed = Some(draft.clone());
+                    filter = draft.clone();
+                }
+                if !was_open && !resp.has_focus() {
+                    resp.request_focus();
+                }
+                if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    picked = Some(Some(draft.trim().to_string()));
+                    ui.memory_mut(|m| m.close_popup());
+                }
+                if ui
+                    .button("Use provider default")
+                    .on_hover_text("Clear the model and let OpenCode choose for the session.")
+                    .clicked()
+                {
+                    picked = Some(None);
+                    ui.memory_mut(|m| m.close_popup());
+                }
+
+                ui.separator();
+                ui.label(RichText::new("Recent").small().strong())
+                    .on_hover_text("Models last saved, applied or selected in OC Context Studio.");
+                if self.recent_models.is_empty() {
+                    ui.weak("Nothing yet");
+                } else {
+                    for m in self.recent_models.iter().take(3) {
+                        if ui.selectable_label(&current == m, m).clicked() {
+                            picked = Some(Some(m.clone()));
+                            ui.memory_mut(|m| m.close_popup());
+                        }
+                    }
+                }
+
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Detected").small().strong())
+                        .on_hover_text(
+                            "Models currently reachable through `opencode models`: configured \
+                             providers and accounts on this machine.",
+                        );
+                    if ui
+                        .small_button("refresh")
+                        .on_hover_text("Run `opencode models` again.")
+                        .clicked()
+                    {
+                        refresh = true;
+                    }
+                    if self.models_loading {
+                        ui.spinner().on_hover_text("Detecting models…");
+                    } else {
+                        ui.weak(format!("{} models", self.models.len()));
+                    }
+                });
+                let needle = filter.trim().to_lowercase();
+                let mut shown_count = 0usize;
+                for m in &self.models {
+                    if !needle.is_empty() && !m.to_lowercase().contains(&needle) {
+                        continue;
+                    }
+                    if shown_count >= 300 {
+                        ui.weak("… keep typing to narrow the list");
+                        break;
+                    }
+                    shown_count += 1;
+                    if ui.selectable_label(&current == m, m).clicked() {
+                        picked = Some(Some(m.clone()));
+                        ui.memory_mut(|m| m.close_popup());
+                    }
+                }
+                if shown_count == 0 && !self.models_loading {
+                    ui.weak("No match. Type a provider/model and press Enter.");
+                }
+            });
+        self.model_popup_open = combo.inner.is_some();
+        if self.model_popup_open {
+            self.model_filter = filter.clone();
+        } else {
+            self.model_filter.clear();
+        }
+        combo.response.on_hover_text(
+            "Model stored in the profile. Type any provider/model, pick one of the three recent \
+             models, or choose from the detected catalog.",
+        );
+
+        if let Some(v) = typed {
+            let v = v.trim().to_string();
+            if let Some(p) = self.cur_mut() {
+                p.model = if v.is_empty() { None } else { Some(v) };
+            }
+            self.dirty = true;
+        }
+        if let Some(v) = picked {
+            let v = v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            if let Some(p) = self.cur_mut() {
+                p.model = v.clone();
+            }
+            self.dirty = true;
+            if let Some(m) = v {
+                self.recent_models = models::remember(&m);
+            }
+        }
+        refresh
     }
 
     fn start_measure(&mut self, all: bool) {
@@ -229,8 +429,9 @@ impl App {
             Action::Refresh => {
                 self.inv = inventory::scan(&self.cwd);
                 self.reload_profiles();
+                self.refresh_models();
                 Ok(format!(
-                    "Rescanned: {} skills, {} MCP servers",
+                    "Rescanned: {} skills, {} MCP servers; refreshing models",
                     self.inv.skills.len(),
                     self.inv.servers.len()
                 ))
@@ -266,12 +467,11 @@ impl App {
                 Ok(format!("Cloned to {}", p.name))
             }
             Action::Delete => {
-                let Some(mut p) = self.cur().cloned() else {
+                let Some(p) = self.cur().cloned() else {
                     anyhow::bail!("no profile selected")
                 };
                 let _ = apply::remove_agent(&p);
                 profile::delete(&p.name)?;
-                p.name.clear();
                 self.reload_profiles();
                 self.current = None;
                 if !self.profiles.is_empty() {
@@ -303,6 +503,9 @@ impl App {
                     .unwrap_or(0);
                 self.select(idx);
                 self.dirty = false;
+                if let Some(m) = p.model.clone() {
+                    self.recent_models = models::remember(&m);
+                }
                 match action {
                     Action::Launch => {
                         apply::launch(&p, &self.inv, &[], false)?;
@@ -342,7 +545,11 @@ impl App {
             Color32::from_rgb(90, 180, 110)
         };
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Fixed prompt").strong());
+            ui.label(RichText::new("Fixed prompt").strong())
+                .on_hover_text(
+                    "Tokens spent before the conversation starts: harness and tool signatures, \
+                     the advertised skill catalog, MCP instruction blocks and AGENTS.md.",
+                );
             ui.add(
                 egui::ProgressBar::new(pct)
                     .desired_width(420.0)
@@ -353,11 +560,19 @@ impl App {
                         b.window,
                         b.percent * 100.0
                     )),
+            )
+            .on_hover_text(
+                "Green < 55%, amber < 80%, red above. Above ~80% a small-context model may \
+                 fail before it can answer.",
             );
             ui.label(format!(
                 "base {} · skills {} · mcp {} · instr {}",
                 b.base, b.skills, b.mcp, b.instructions
-            ));
+            ))
+            .on_hover_text(
+                "base = harness/tools (~2500); skills = advertised descriptions; \
+                 mcp = measured or estimated instruction blocks; instr = AGENTS.md and extras.",
+            );
         });
     }
 }
@@ -365,19 +580,23 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_measurements(ctx);
+        self.drain_models(ctx);
         let mut action: Option<Action> = None;
         let mut measure_req: Option<bool> = None;
 
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             let mut picked: Option<usize> = None;
             ui.horizontal(|ui| {
-                ui.heading("OC Context Studio");
+                ui.heading("OC Context Studio").on_hover_text(
+                    "Choose what OpenCode advertises to the model, and see the token cost \
+                     before the conversation starts.",
+                );
                 ui.separator();
                 let label = self
                     .cur()
                     .map(|p| p.name.clone())
                     .unwrap_or_else(|| "(no profile)".into());
-                egui::ComboBox::from_id_salt("profile-pick")
+                let combo = egui::ComboBox::from_id_salt("profile-pick")
                     .selected_text(label)
                     .width(180.0)
                     .show_ui(ui, |ui| {
@@ -385,6 +604,12 @@ impl eframe::App for App {
                         for (i, p) in self.profiles.iter().enumerate() {
                             if ui
                                 .selectable_label(self.current == Some(i), &p.name)
+                                .on_hover_text(format!(
+                                    "{} skills · {} MCP servers · window {}",
+                                    p.skills.len(),
+                                    p.servers.len(),
+                                    p.model_context
+                                ))
                                 .clicked()
                             {
                                 choose = Some(i);
@@ -394,88 +619,153 @@ impl eframe::App for App {
                             picked = Some(i);
                         }
                     });
+                combo.response.on_hover_text(
+                    "Switch the profile being edited. Unsaved edits stay in the form.",
+                );
                 if let Some(i) = picked {
                     self.select(i);
                 }
-                if ui.button("New").clicked() {
+                if ui
+                    .button("New")
+                    .on_hover_text("Create an empty profile and select it.")
+                    .clicked()
+                {
                     action = Some(Action::New);
                 }
-                if ui.button("Clone").clicked() {
+                if ui
+                    .button("Clone")
+                    .on_hover_text("Duplicate the current profile under a new name.")
+                    .clicked()
+                {
                     action = Some(Action::Clone);
                 }
-                if ui.button("Delete").clicked() {
+                if ui
+                    .button("Delete")
+                    .on_hover_text(
+                        "Delete the profile definition, its generated agent and its runtime \
+                         directory. This cannot be undone.",
+                    )
+                    .clicked()
+                {
                     action = Some(Action::Delete);
                 }
                 ui.separator();
-                if ui.button("Refresh").clicked() {
+                if ui
+                    .button("Refresh")
+                    .on_hover_text(
+                        "Re-scan skills, MCP servers and instruction files, and refresh the \
+                         detected model list.",
+                    )
+                    .clicked()
+                {
                     action = Some(Action::Refresh);
                 }
-                if ui.button("Save").clicked() {
+                if ui
+                    .button("Save")
+                    .on_hover_text(
+                        "Validate the name and model, write the profile, then generate the soft \
+                         agent and the isolated runtime config.",
+                    )
+                    .clicked()
+                {
                     action = Some(Action::Save);
                 }
-                if ui.button("Apply").clicked() {
+                if ui
+                    .button("Apply")
+                    .on_hover_text(
+                        "Save and write the generated agent file and runtime directory without \
+                         launching OpenCode.",
+                    )
+                    .clicked()
+                {
                     action = Some(Action::Apply);
                 }
-                if ui.button("Launch").clicked() {
+                if ui
+                    .button("Launch")
+                    .on_hover_text(
+                        "Save, regenerate the runtime config and start OpenCode with a private \
+                         server (OPENCODE_CONFIG_DIR + --standalone).",
+                    )
+                    .clicked()
+                {
                     action = Some(Action::Launch);
                 }
                 if ui
                     .small_button("Revert")
-                    .on_hover_text("Remove the generated agent and runtime directory")
+                    .on_hover_text(
+                        "Remove the generated ocstudio-* agent and runtime directory. The profile \
+                         definition itself is kept.",
+                    )
                     .clicked()
                 {
                     action = Some(Action::Revert);
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Name");
-                if ui
-                    .add(egui::TextEdit::singleline(&mut self.name_draft).desired_width(200.0))
-                    .changed()
-                {
+                ui.label("Name").on_hover_text(
+                    "Profile name. Used for the JSON file and ocstudio-<slug> agent.",
+                );
+                let name_resp =
+                    ui.add(egui::TextEdit::singleline(&mut self.name_draft).desired_width(190.0));
+                let name_changed = name_resp.changed();
+                name_resp.on_hover_text(
+                    "Letters, digits, '-', '_' and spaces. Renaming on Save also moves the \
+                     generated agent.",
+                );
+                if name_changed {
                     self.dirty = true;
                 }
-                ui.label("Model");
-                let mut model = self.cur().and_then(|p| p.model.clone()).unwrap_or_default();
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut model)
-                            .hint_text("provider/model")
-                            .desired_width(240.0),
-                    )
-                    .changed()
-                {
-                    if let Some(p) = self.cur_mut() {
-                        p.model = if model.trim().is_empty() {
-                            None
-                        } else {
-                            Some(model)
-                        };
-                    }
-                    self.dirty = true;
+
+                ui.label("Model").on_hover_text(
+                    "Model recorded in the profile. The dropdown accepts free text and lists the \
+                     three most recent models followed by everything `opencode models` reports.",
+                );
+                let refresh = self.model_picker(ui);
+                if refresh {
+                    self.refresh_models();
                 }
-                ui.label("Window");
+                if self.models_loading {
+                    ui.spinner().on_hover_text("Detecting reachable models…");
+                }
+
+                ui.label("Window").on_hover_text(
+                    "Context window used for the budget bar. It does not select a model.",
+                );
                 let mut win = self.cur().map(|p| p.model_context).unwrap_or(128_000) as u64;
-                if ui
+                let resp = ui
                     .add(
                         egui::DragValue::new(&mut win)
                             .range(4_000..=2_000_000)
                             .speed(1000),
                     )
-                    .changed()
-                {
+                    .on_hover_text("Drag or type a token count. Presets are shortcuts.");
+                if resp.changed() {
                     if let Some(p) = self.cur_mut() {
                         p.model_context = win as usize;
                     }
                     self.dirty = true;
                 }
                 for preset in [32_000usize, 128_000, 200_000, 1_000_000] {
-                    if ui.small_button(format!("{}k", preset / 1000)).clicked() {
+                    if ui
+                        .small_button(format!("{}k", preset / 1000))
+                        .on_hover_text(format!("Set the budget window to {preset} tokens."))
+                        .clicked()
+                    {
                         if let Some(p) = self.cur_mut() {
                             p.model_context = preset;
                         }
                         self.dirty = true;
                     }
+                }
+                if !self.models.is_empty() {
+                    let age = self
+                        .models_updated
+                        .map(models::human_age)
+                        .unwrap_or_else(|| "unknown".to_string());
+                    ui.small(format!("{} models", self.models.len()))
+                        .on_hover_text(format!(
+                            "Detected with `opencode models` ({age}). Refreshed in the background."
+                        ));
                 }
             });
         });
@@ -483,7 +773,8 @@ impl eframe::App for App {
         egui::SidePanel::left("list")
             .default_width(190.0)
             .show(ctx, |ui| {
-                ui.label(RichText::new("Profiles").strong());
+                ui.label(RichText::new("Profiles").strong())
+                    .on_hover_text("Stored as JSON in ~/.config/ocstudio/profiles.");
                 ui.separator();
                 let mut choose = None;
                 for (i, p) in self.profiles.iter().enumerate() {
@@ -495,6 +786,13 @@ impl eframe::App for App {
                     );
                     if ui
                         .selectable_label(self.current == Some(i), label)
+                        .on_hover_text(format!(
+                            "{} skills, {} MCP servers\nmodel: {}\nwindow: {}",
+                            p.skills.len(),
+                            p.servers.len(),
+                            p.model.as_deref().unwrap_or("(provider default)"),
+                            p.model_context
+                        ))
                         .clicked()
                     {
                         choose = Some(i);
@@ -505,12 +803,20 @@ impl eframe::App for App {
                 }
                 ui.add_space(8.0);
                 ui.separator();
+                let roots = self
+                    .inv
+                    .roots
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join("\n");
                 ui.small(format!(
                     "Inventory: {} skills, {} servers\nScan root: {}",
                     self.inv.skills.len(),
                     self.inv.servers.len(),
                     self.cwd.display()
-                ));
+                ))
+                .on_hover_text(format!("Skill roots scanned:\n{roots}"));
             });
 
         egui::TopBottomPanel::bottom("bottom").show(ctx, |ui| {
@@ -518,9 +824,13 @@ impl eframe::App for App {
             self.budget_bar(ui);
             ui.horizontal(|ui| {
                 ui.separator();
-                ui.label(&self.status);
+                ui.label(&self.status)
+                    .on_hover_text("Result of the last action or background job.");
                 if self.dirty {
-                    ui.label(RichText::new("(unsaved)").color(Color32::from_rgb(225, 170, 60)));
+                    ui.label(RichText::new("(unsaved)").color(Color32::from_rgb(225, 170, 60)))
+                        .on_hover_text(
+                            "Changes are in the form only; Save, Apply or Launch writes them.",
+                        );
                 }
             });
             ui.add_space(4.0);
@@ -528,24 +838,40 @@ impl eframe::App for App {
 
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.tab, Tab::Skills, "Skills");
-                ui.selectable_value(&mut self.tab, Tab::Mcp, "MCP servers");
-                ui.selectable_value(&mut self.tab, Tab::Instructions, "Instructions");
-                ui.selectable_value(&mut self.tab, Tab::Findings, "Findings");
+                ui.selectable_value(&mut self.tab, Tab::Skills, "Skills")
+                    .on_hover_text(
+                        "Choose which skills the model may see. Unchecked skills are denied.",
+                    );
+                ui.selectable_value(&mut self.tab, Tab::Mcp, "MCP servers")
+                    .on_hover_text("Choose which MCP servers contribute tools and instructions.");
+                ui.selectable_value(&mut self.tab, Tab::Instructions, "Instructions")
+                    .on_hover_text("Files merged into every request (AGENTS.md and extras).");
+                ui.selectable_value(&mut self.tab, Tab::Findings, "Findings")
+                    .on_hover_text("Waste and configuration problems detected by the doctor.");
             });
             ui.separator();
 
             if self.cur().is_none() {
-                ui.label("Create or select a profile.");
+                ui.label("Create or select a profile.")
+                    .on_hover_text("Use New in the toolbar to create one.");
                 return;
             }
 
             match self.tab {
                 Tab::Skills => {
                     ui.horizontal(|ui| {
-                        ui.label("Filter");
-                        ui.text_edit_singleline(&mut self.skill_filter);
-                        if ui.button("All").clicked() {
+                        ui.label("Filter")
+                            .on_hover_text("Case-insensitive match on skill id and name.");
+                        ui.text_edit_singleline(&mut self.skill_filter)
+                            .on_hover_text("Narrow the list without changing the selection.");
+                        if ui
+                            .button("All")
+                            .on_hover_text(
+                                "Select every skill in the inventory, including compatibility \
+                                 imports and skills denied globally.",
+                            )
+                            .clicked()
+                        {
                             let ids: Vec<String> =
                                 self.inv.skills.iter().map(|s| s.id.clone()).collect();
                             if let Some(p) = self.cur_mut() {
@@ -553,7 +879,11 @@ impl eframe::App for App {
                             }
                             self.dirty = true;
                         }
-                        if ui.button("None").clicked() {
+                        if ui
+                            .button("None")
+                            .on_hover_text("Clear every skill from this profile.")
+                            .clicked()
+                        {
                             if let Some(p) = self.cur_mut() {
                                 p.skills.clear();
                             }
@@ -563,7 +893,11 @@ impl eframe::App for App {
                             .cur()
                             .map(|p| p.selected_skills(&self.inv).iter().map(|s| s.tokens).sum())
                             .unwrap_or(0);
-                        ui.label(format!("selected ≈ {} tokens", total));
+                        ui.label(format!("selected ≈ {} tokens", total))
+                            .on_hover_text(
+                                "Advertised description cost of the selected skills, before any \
+                                 conversation.",
+                            );
                     });
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
@@ -587,8 +921,14 @@ impl eframe::App for App {
                                 shown += 1;
                                 ui.horizontal(|ui| {
                                     let mut on = p.skills.contains(&s.id);
-                                    let cb = ui.checkbox(&mut on, "");
-                                    if cb.changed() {
+                                    let changed = ui
+                                        .checkbox(&mut on, "")
+                                        .on_hover_text(format!(
+                                            "Include '{}' in this profile (source: {}).",
+                                            s.id, s.source
+                                        ))
+                                        .changed();
+                                    if changed {
                                         if on {
                                             p.skills.push(s.id.clone());
                                         } else {
@@ -601,13 +941,25 @@ impl eframe::App for App {
                                     } else {
                                         "  hid".into()
                                     };
-                                    ui.monospace(cost);
+                                    ui.monospace(cost).on_hover_text(if s.autoinvoke {
+                                        "Estimated description cost in the advertised catalog."
+                                    } else {
+                                        "auto-invoke is disabled: hidden from the catalog but \
+                                         still loadable by id."
+                                    });
                                     ui.monospace(format!("{:<30}", s.id));
-                                    ui.small(format!("[{}]", s.source));
+                                    ui.small(format!("[{}]", s.source)).on_hover_text(format!(
+                                        "Discovered in the '{}' skill root.",
+                                        s.source
+                                    ));
                                     if s.globally_denied {
                                         ui.small(
                                             RichText::new("denied globally")
                                                 .color(Color32::from_rgb(225, 170, 60)),
+                                        )
+                                        .on_hover_text(
+                                            "A global permission rule denies this skill. Selecting \
+                                             it in the profile re-enables it for this profile.",
                                         );
                                     }
                                     let text = if s.description.chars().count() > 90 {
@@ -618,37 +970,59 @@ impl eframe::App for App {
                                     } else {
                                         s.description.clone()
                                     };
-                                    ui.label(text).on_hover_text(&s.description);
+                                    ui.label(text).on_hover_text(format!(
+                                        "{}\n\n{}",
+                                        s.description,
+                                        s.path.display()
+                                    ));
                                 });
                             }
                         });
                 }
                 Tab::Mcp => {
                     ui.horizontal(|ui| {
-                        ui.label("Filter");
-                        ui.text_edit_singleline(&mut self.server_filter);
-                        if ui.button("None").clicked() {
+                        ui.label("Filter")
+                            .on_hover_text("Match on the server name.");
+                        ui.text_edit_singleline(&mut self.server_filter)
+                            .on_hover_text("Narrow the list without changing the selection.");
+                        if ui
+                            .button("None")
+                            .on_hover_text("Clear every MCP server from this profile.")
+                            .clicked()
+                        {
                             if let Some(p) = self.cur_mut() {
                                 p.servers.clear();
                             }
                             self.dirty = true;
                         }
-                        let measure_enabled = ui
+                        let enabled_btn = ui
                             .add_enabled(!self.measuring, egui::Button::new("Measure enabled"))
-                            .clicked();
-                        let measure_all = ui
+                            .on_hover_text(
+                                "Probe each globally enabled server with a real JSON-RPC \
+                                 initialize and cache its instruction cost.",
+                            )
+                            .on_disabled_hover_text("A measurement run is already in progress.");
+                        let all_btn = ui
                             .add_enabled(!self.measuring, egui::Button::new("Measure all"))
-                            .clicked();
-                        if measure_enabled {
+                            .on_hover_text(
+                                "Probe every configured server, including servers disabled in \
+                                 the global config.",
+                            )
+                            .on_disabled_hover_text("A measurement run is already in progress.");
+                        if enabled_btn.clicked() {
                             measure_req = Some(false);
                         }
-                        if measure_all {
+                        if all_btn.clicked() {
                             measure_req = Some(true);
                         }
                         if self.measuring {
-                            ui.spinner();
+                            ui.spinner().on_hover_text("Measuring MCP servers…");
                         }
-                        ui.small("Unselected servers are disabled in the launched profile.");
+                        ui.small("Unselected servers are disabled in the launched profile.")
+                            .on_hover_text(
+                                "The runtime config writes `disabled: true` for every server not \
+                                 selected, so it neither connects nor contributes instructions.",
+                            );
                     });
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
@@ -663,7 +1037,15 @@ impl eframe::App for App {
                                 }
                                 ui.horizontal(|ui| {
                                     let mut on = p.servers.contains(&s.name);
-                                    if ui.checkbox(&mut on, "").changed() {
+                                    let changed = ui
+                                        .checkbox(&mut on, "")
+                                        .on_hover_text(format!(
+                                            "Enable '{}' in this profile. Disabling it also \
+                                             removes its instruction block.",
+                                            s.name
+                                        ))
+                                        .changed();
+                                    if changed {
                                         if on {
                                             p.servers.push(s.name.clone());
                                             p.hard_off.retain(|x| x != &s.name);
@@ -676,20 +1058,30 @@ impl eframe::App for App {
                                         self.dirty = true;
                                     }
                                     ui.monospace(format!("{:<22}", s.name));
-                                    ui.small(format!("[{}]", s.kind));
+                                    ui.small(format!("[{}]", s.kind)).on_hover_text(
+                                        if s.kind == "remote" {
+                                            "Remote Streamable HTTP MCP server."
+                                        } else {
+                                            "Local stdio MCP server."
+                                        },
+                                    );
                                     let cost = if s.measured {
                                         format!("{:>5}t", s.tokens)
                                     } else {
                                         format!("~{:>4}t", s.tokens)
                                     };
                                     ui.monospace(cost).on_hover_text(if s.measured {
-                                        "measured from the server's initialize response"
+                                        "Measured from the server's initialize response."
                                     } else {
-                                        "estimate — click Measure"
+                                        "Estimate (120 tokens). Click Measure for the real cost."
                                     });
                                     if s.disabled {
                                         ui.small(
                                             RichText::new("globally off").color(Color32::GRAY),
+                                        )
+                                        .on_hover_text(
+                                            "Disabled in the global config. Selecting it here \
+                                             enables it for this profile only.",
                                         );
                                     }
                                     ui.label(&s.target).on_hover_text(&s.target);
@@ -698,7 +1090,11 @@ impl eframe::App for App {
                         });
                 }
                 Tab::Instructions => {
-                    ui.label("Files merged into every request for this project:");
+                    ui.label("Files merged into every request for this project:")
+                        .on_hover_text(
+                            "Discovered AGENTS.md files (global and from the current directory \
+                             upward) for this project.",
+                        );
                     for f in &self.inv.instruction_files {
                         ui.monospace(format!(
                             "{:>6}  {}",
@@ -706,24 +1102,34 @@ impl eframe::App for App {
                                 &std::fs::read_to_string(f).unwrap_or_default()
                             ),
                             f.display()
-                        ));
+                        ))
+                        .on_hover_text("Estimated token cost of this instruction file.");
                     }
                     ui.add_space(8.0);
                     ui.small(format!(
                         "Total ≈ {} tokens (counted in the budget).",
                         self.inv.instruction_tokens
-                    ));
+                    ))
+                    .on_hover_text("Ambient instructions are paid for on every request.");
                     ui.add_space(8.0);
-                    ui.label("Extra instruction files for this profile:");
+                    ui.label("Extra instruction files for this profile:")
+                        .on_hover_text(
+                            "Absolute paths or ~/... added to the generated runtime config's \
+                             `instructions` array.",
+                        );
                     let Some(pi) = self.current else { return };
                     let p = &mut self.profiles[pi];
                     let mut remove = None;
                     for (i, x) in p.extra_instructions.iter().enumerate() {
                         ui.horizontal(|ui| {
-                            if ui.small_button("x").clicked() {
+                            if ui
+                                .small_button("x")
+                                .on_hover_text("Remove this file from the profile.")
+                                .clicked()
+                            {
                                 remove = Some(i);
                             }
-                            ui.monospace(x);
+                            ui.monospace(x).on_hover_text("Extra instruction file.");
                         });
                     }
                     if let Some(i) = remove {
@@ -732,15 +1138,16 @@ impl eframe::App for App {
                     }
                     let mut new = String::new();
                     ui.horizontal(|ui| {
-                        if ui
+                        let resp = ui
                             .add(
                                 egui::TextEdit::singleline(&mut new)
                                     .hint_text("~/notes/rules.md")
                                     .desired_width(360.0),
                             )
-                            .lost_focus()
-                            && !new.is_empty()
-                        {
+                            .on_hover_text(
+                                "Type a path and press Enter (or click away) to add it.",
+                            );
+                        if resp.lost_focus() && !new.is_empty() {
                             p.extra_instructions.push(new);
                             self.dirty = true;
                         }
@@ -752,15 +1159,28 @@ impl eframe::App for App {
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             for f in findings {
-                                let (tag, color) = match f.level {
-                                    Level::Info => ("info", Color32::GRAY),
-                                    Level::Warn => ("warn", Color32::from_rgb(225, 170, 60)),
-                                    Level::Critical => ("CRIT", Color32::from_rgb(220, 80, 80)),
+                                let (tag, color, help) = match f.level {
+                                    Level::Info => (
+                                        "info",
+                                        Color32::GRAY,
+                                        "Informational: worth knowing, not urgent.",
+                                    ),
+                                    Level::Warn => (
+                                        "warn",
+                                        Color32::from_rgb(225, 170, 60),
+                                        "Warning: costs context or is easy to get wrong.",
+                                    ),
+                                    Level::Critical => (
+                                        "CRIT",
+                                        Color32::from_rgb(220, 80, 80),
+                                        "Critical: likely to break small-context models.",
+                                    ),
                                 };
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(
                                         RichText::new(format!("[{tag}]")).color(color).strong(),
-                                    );
+                                    )
+                                    .on_hover_text(help);
                                     ui.label(RichText::new(f.title).strong());
                                 });
                                 ui.label(f.detail);

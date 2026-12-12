@@ -46,6 +46,17 @@ enum Cmd {
         #[arg(long)]
         cwd: Option<PathBuf>,
     },
+    /// Show detected models or the recently used list.
+    Models {
+        /// Print the recent models instead of the detected catalog.
+        #[arg(long)]
+        recent: bool,
+        /// Re-run `opencode models` instead of using the cache.
+        #[arg(long)]
+        refresh: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Manage profiles (sets of skills + MCP servers).
     Profile {
         #[command(subcommand)]
@@ -195,6 +206,41 @@ fn run() -> Result<()> {
                 }
             }
         }
+        Cmd::Models {
+            recent,
+            refresh,
+            json,
+        } => {
+            if recent {
+                let list = ocstudio_core::models::load_recent().models;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&list)?);
+                } else {
+                    for m in list {
+                        println!("{m}");
+                    }
+                }
+                return Ok(());
+            }
+            let mut list = if refresh {
+                Vec::new()
+            } else {
+                ocstudio_core::models::load_cache().models
+            };
+            if list.is_empty() {
+                list = ocstudio_core::models::detect().unwrap_or_default();
+                if !list.is_empty() {
+                    let _ = ocstudio_core::models::save_cache(&list);
+                }
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list)?);
+            } else {
+                for m in list {
+                    println!("{m}");
+                }
+            }
+        }
         Cmd::Profile { cmd } => match cmd {
             ProfileCmd::List => {
                 for p in profile::list_profiles()? {
@@ -271,6 +317,9 @@ fn run() -> Result<()> {
                 }
                 profile::save(&p)?;
                 apply::apply(&p, &i)?;
+                if let Some(m) = &p.model {
+                    ocstudio_core::models::remember(m);
+                }
                 println!(
                     "updated {} (skills={} servers={})",
                     p.name,
@@ -293,6 +342,9 @@ fn run() -> Result<()> {
             let i = inv(None)?;
             let p = profile::load(&name)?;
             let r = apply::apply(&p, &i)?;
+            if let Some(m) = &p.model {
+                ocstudio_core::models::remember(m);
+            }
             println!("agent:   {}", r.agent_file.display());
             println!("runtime: {}", r.runtime_dir.display());
             println!(
@@ -304,6 +356,9 @@ fn run() -> Result<()> {
         Cmd::Launch { name, args } => {
             let i = inv(None)?;
             let p = profile::load(&name)?;
+            if let Some(m) = &p.model {
+                ocstudio_core::models::remember(m);
+            }
             apply::launch(&p, &i, &args, true)?;
         }
         Cmd::Revert { name } => {

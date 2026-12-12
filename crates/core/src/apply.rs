@@ -141,8 +141,33 @@ pub fn apply(profile: &Profile, inv: &Inventory) -> Result<ApplyReport> {
     })
 }
 
-fn opencode_bin() -> String {
-    std::env::var("OPENCODE_BIN").unwrap_or_else(|_| "opencode".to_string())
+pub fn opencode_bin() -> String {
+    if let Ok(v) = std::env::var("OPENCODE_BIN") {
+        if !v.trim().is_empty() {
+            return v;
+        }
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            let p = dir.join("opencode");
+            if p.is_file() {
+                return p.to_string_lossy().to_string();
+            }
+        }
+    }
+    // Desktop launches and systemd user services often lack ~/.local/bin.
+    for candidate in [
+        "~/.local/bin/opencode",
+        "~/.opencode/bin/opencode",
+        "/usr/local/bin/opencode",
+        "/usr/bin/opencode",
+    ] {
+        let p = crate::profile::expand_tilde(candidate);
+        if p.is_file() {
+            return p.to_string_lossy().to_string();
+        }
+    }
+    "opencode".to_string()
 }
 
 pub fn launch(
