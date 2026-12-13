@@ -25,6 +25,9 @@ override_dh_auto_install:
 	install -d debian/oc-context-studio/usr/share/applications
 	sed 's|@EXEC@|/usr/bin/ocstudio|' packaging/ocstudio.desktop.in \
 		> debian/oc-context-studio/usr/share/applications/ocstudio.desktop
+	if command -v desktop-file-validate >/dev/null 2>&1; then \
+		desktop-file-validate debian/oc-context-studio/usr/share/applications/ocstudio.desktop; \
+	fi
 	install -Dm644 packaging/ocstudio.svg \
 		debian/oc-context-studio/usr/share/icons/hicolor/scalable/apps/ocstudio.svg
 	install -d debian/oc-context-studio/usr/share/bash-completion/completions

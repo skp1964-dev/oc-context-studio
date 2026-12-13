@@ -63,7 +63,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential dpkg-dev debhelper devscripts \
+            build-essential dpkg-dev debhelper devscripts desktop-file-utils \
             pkg-config libx11-dev libxkbcommon-dev libwayland-dev \
             libxi-dev libxcursor-dev libxrandr-dev libgl1-mesa-dev
 
@@ -75,6 +75,17 @@ jobs:
       # so the Build-Depends check would reject the apt rustc/cargo versions.
       - name: Build .deb
         run: dpkg-buildpackage -us -uc -b -d
+
+      - name: Verify desktop entry
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/deb"
+          dpkg-deb -x ../oc-context-studio_*_amd64.deb "$RUNNER_TEMP/deb"
+          entry="$RUNNER_TEMP/deb/usr/share/applications/ocstudio.desktop"
+          test -f "$entry"
+          grep -qx 'Exec=/usr/bin/ocstudio' "$entry"
+          desktop-file-validate "$entry"
+          test -f "$RUNNER_TEMP/deb/usr/share/icons/hicolor/scalable/apps/ocstudio.svg"
 
       - name: Collect artifacts
         run: |

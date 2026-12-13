@@ -53,8 +53,9 @@ ocstudio   GUI: profile editor, inventory, budget meter, one-click launch
 From the [latest release](https://github.com/skp1964-dev/oc-context-studio/releases):
 
 ```sh
-# Debian / Ubuntu
+# Debian / Ubuntu: binaries, man pages and a menu entry + icon
 sudo apt install ./oc-context-studio_<version>_amd64.deb
+# after installing, launch "OC Context Studio" from the Development menu
 
 # portable tarball
 tar xzf oc-context-studio-<version>-linux-x86_64.tar.gz
@@ -169,6 +170,9 @@ Broad denies first, allows last (last match wins). The plan separates:
 - [`AGENTS.md`](AGENTS.md) — build/test notes and invariants for coding agents.
 
 ## Desktop
+
+The Debian package installs the menu entry (`Development → OC Context Studio`)
+and icon automatically. For a source or portable install:
 
 ```sh
 make install-desktop     # menu entry + icon

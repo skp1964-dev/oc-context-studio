@@ -16,6 +16,7 @@ From the latest GitHub release:
 ```sh
 # Debian / Ubuntu: installs /usr/bin/ocs, /usr/bin/ocstudio, desktop file, man pages
 sudo apt install ./oc-context-studio_<version>_amd64.deb
+# launch "OC Context Studio" from the system menu (Development section)
 
 # portable tarball
 tar xzf oc-context-studio-<version>-linux-x86_64.tar.gz
@@ -527,6 +528,16 @@ status line; use **Measure enabled** to skip disabled servers.
 **Config got into a bad state after manual edits.**
 Restore from `~/.config/opencode/backups/<timestamp>/`, then `opencode reload`.
 The app itself never edits `opencode.jsonc`.
+
+**The menu entry does not appear after `apt install`.**
+The package installs `/usr/share/applications/ocstudio.desktop` and the icon
+under `/usr/share/icons/hicolor`. A source install via `make install-desktop`
+also writes `~/.local/share/applications/ocstudio.desktop`, which points at
+`~/.local/bin/ocstudio` and takes precedence over the package entry; the
+package entry points at `/usr/bin/ocstudio`. If the menu looks stale after
+reinstalling, rebuild the cache (`kbuildsycoca6 --noincremental` on KDE) or log
+out and back in. Confirm the package entry with
+`desktop-file-validate /usr/share/applications/ocstudio.desktop`.
 
 **Autostart is annoying.**
 `make uninstall-autostart` (or delete

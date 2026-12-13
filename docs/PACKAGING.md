@@ -40,6 +40,12 @@ The package installs:
 /usr/share/bash-completion/completions/ocs   # dynamic bootstrap
 ```
 
+`debian/rules` validates the generated desktop entry with
+`desktop-file-validate` when it is available, and the package recommends
+`desktop-file-utils` and `hicolor-icon-theme` so dpkg triggers refresh the
+application and icon caches on install. CI extracts the built `.deb` and checks
+that the entry exists, points at `/usr/bin/ocstudio`, and validates.
+
 The completion file is not a static 47 KB script: it contains
 `source <(COMPLETE=bash /usr/bin/ocs)` so bash-completion calls the installed
 binary for live profile, skill, server and model names. Bump the CLI and the

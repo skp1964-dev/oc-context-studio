@@ -154,7 +154,10 @@ screenshot if layout changed.
 
 - `debian/` is a **native 3.0** package built with debhelper 13; `debian/rules`
   calls cargo directly and installs both binaries, the desktop file, icon and
-  man pages.
+  man pages. It validates the generated entry with `desktop-file-validate` when
+  available; the package recommends `desktop-file-utils` and
+  `hicolor-icon-theme` so dpkg triggers register the menu entry, and CI checks
+  the built `.deb` contains a valid `/usr/share/applications/ocstudio.desktop`.
 - One version, three places: `Cargo.toml`, `debian/changelog`, and the `v*` tag.
   The release workflow fails if they disagree.
 - CI (`.github/workflows/ci.yml`) gates on fmt, clippy `-D warnings`, tests, a

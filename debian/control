@@ -6,6 +6,7 @@ Build-Depends:
  cargo,
  rustc,
  debhelper-compat (= 13),
+ desktop-file-utils,
  pkg-config,
  libx11-dev,
  libxkbcommon-dev,
@@ -22,7 +23,7 @@ Vcs-Browser: https://github.com/skp1964-dev/oc-context-studio
 
 Package: oc-context-studio
 Architecture: any
-Recommends: bash-completion
+Recommends: bash-completion, desktop-file-utils, hicolor-icon-theme
 Depends:
  ${shlibs:Depends},
  ${misc:Depends},

@@ -1,4 +1,4 @@
-.TH OCSTUDIO 1 "2026-12-12" "oc-context-studio 0.1.0" "User Commands"
+.TH OCSTUDIO 1 "2026-12-13" "oc-context-studio 0.1.0" "User Commands"
 .SH NAME
 ocstudio \- graphical OpenCode context profile manager
 .SH SYNOPSIS
@@ -16,6 +16,10 @@ the fixed prompt with the selected model's context window.
 The GUI runs MCP measurements in the background. It writes the same files as
 .BR ocs (1),
 so profiles are interchangeable between the two.
+.PP
+Launch saves the profile, writes the isolated runtime and opens OpenCode in a
+terminal emulator, in the profile's launch directory; the Dir… button at the
+end of the top bar picks that directory with a native folder dialog.
 .SH OPTIONS
 .TP
 .BI \-\-profile " NAME"

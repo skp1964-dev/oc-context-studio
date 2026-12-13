@@ -1,4 +1,4 @@
-.TH OCS 1 "2026-12-12" "oc-context-studio 0.1.0" "User Commands"
+.TH OCS 1 "2026-12-13" "oc-context-studio 0.1.0" "User Commands"
 .SH NAME
 ocs \- manage OpenCode context profiles
 .SH SYNOPSIS
@@ -33,8 +33,11 @@ Show the fixed prompt size against the profile's context window.
 .B apply \fIPROFILE\fP
 Write the generated agent and the isolated runtime configuration.
 .TP
-.B launch \fIPROFILE\fP [\fIargs\fP...]
-Start OpenCode with the profile's config directory and a private server.
+.B launch \fIPROFILE\fP [\fB\-\-directory DIR\fP] [\fIargs\fP...]
+Start OpenCode with the profile's config directory and a private server. It
+runs in the profile's launch directory; a leading \fI~/\fP is expanded and
+relative paths resolve against the current directory. \fB\-\-directory\fP
+overrides the stored value and must precede the passthrough \fIargs\fP.
 .TP
 .B revert \fIPROFILE\fP
 Remove the generated agent and runtime directory.
