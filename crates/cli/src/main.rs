@@ -561,14 +561,29 @@ fn run() -> Result<()> {
         }
         Cmd::Profile { cmd } => match cmd {
             ProfileCmd::List => {
-                for p in profile::list_profiles()? {
+                let profiles = profile::list_profiles()?;
+                let width = profiles
+                    .iter()
+                    .map(|p| {
+                        p.model
+                            .as_deref()
+                            .unwrap_or("(provider default)")
+                            .chars()
+                            .count()
+                    })
+                    .max()
+                    .unwrap_or(20)
+                    .clamp(20, 60);
+                for p in &profiles {
                     println!(
-                        "{:<20} skills={:<4} servers={:<3} window={:<7} {}",
+                        "{:<20} {:<width$} skills={:<4} servers={:<3} window={:<7} {}",
                         p.name,
+                        p.model.as_deref().unwrap_or("(provider default)"),
                         p.skills.len(),
                         p.servers.len(),
                         p.model_context,
-                        p.description
+                        p.description,
+                        width = width
                     );
                 }
             }
