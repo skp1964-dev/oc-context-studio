@@ -389,9 +389,24 @@ no global config change are required. OpenCode watches the agents directory.
 Writes `~/.config/ocstudio/runtime/<slug>/`:
 
 ```
-opencode.jsonc        # default_agent, skills, instructions, permissions, mcp.servers
-agents/<agent>.md     # same agent, so the profile server has it
+opencode.jsonc        # merged global config + profile overrides + inline agent
+agents/<agent>.md     # same agent for file-based discovery
 ```
+
+The runtime config starts from the user's **global** config and overrides only
+what the profile owns:
+
+- `model`, `default_agent`
+- `skills`, `instructions`
+- top-level `permissions` (the profile rules)
+- `mcp.servers` (every inventory server, disabled unless selected)
+- `agents.<profile>` (description, mode, model, permissions)
+
+Everything else is inherited: custom providers (this is how a provider such as
+`basalt` remains usable), `formatters`, `lsp`, `references`, and other
+environment settings. `plugins`/`plugin` are deliberately removed: they can
+inject context and are not needed for provider definitions. The runtime file is
+written with mode `0600` because the global providers may contain API keys.
 
 Every inventory server appears in `mcp.servers` with `disabled` set to
 `true` unless the profile selects it. Because servers merge by name, this is the
@@ -400,8 +415,18 @@ only reliable way to switch a global server off without editing the global file.
 `ocs launch` runs:
 
 ```
-OPENCODE_CONFIG_DIR=<runtime> opencode --standalone
+OPENCODE_CONFIG_DIR=<runtime> opencode --standalone --session <prepared>
 ```
+
+Before launching, it creates a session through the shared server with the
+profile's model and agent and the target directory. The TUI opens that session;
+without this, its startup model picker can replace the profile model with its
+last used model. It also clears inherited `OPENCODE_MODEL`,
+`OPENCODE_CONFIG`/`OPENCODE_CONFIG_CONTENT` and `OPENCODE_SESSION_ID` from the
+child, and seeds the TUI's recent-model list as a fallback. `--session`,
+`--continue`, `-s` and `-c` are respected and skip the preparation; `--prompt`
+skips session creation because an immediate prompt runs before the TUI loads
+(the recent-model fallback still applies).
 
 The working directory is the profile's `launch_cwd` (a leading `~/` is
 expanded, relative paths resolve against the current directory), or the

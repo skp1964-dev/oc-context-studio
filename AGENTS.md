@@ -90,11 +90,21 @@ docs/                          DESIGN.md, USERGUIDE+TUTORIAL.md
    Cap skill trees (5 MB/500 files), skip symlinks, and keep `mcp.json` at 0600.
    Catalog installs download every entry's files under the same caps; reject
    unsafe relative paths.
-10. **Global export goes through `config_edit`.** It must validate the edited
+10. **The runtime config is a merge, not a replacement.** Start from the
+    user's real global config (`dirs::config_dir()/opencode`, not the
+    `OPENCODE_CONFIG_DIR` override) so custom providers such as `basalt` stay
+    usable; override only model/agent/skills/instructions/permissions/mcp and
+    inline the profile agent. Strip `plugin`/`plugins`, and write the runtime
+    file `0600`.
+11. **Launch preparation.** `ocs launch` creates a session with the profile
+    model/agent and opens it with `--session`, and clears inherited
+    `OPENCODE_MODEL`/`OPENCODE_CONFIG*`/`OPENCODE_SESSION_ID`. Respect an
+    explicit `--session`/`--continue`; `--prompt` skips session creation.
+12. **Global export goes through `config_edit`.** It must validate the edited
     document with `json5`, verify the server is present, back the original up,
     and write atomically. Exports default to `disabled: true` to avoid context
     and connection cost.
-11. **Connection tests must stay isolated and cheap.** The probe config denies
+13. **Connection tests must stay isolated and cheap.** The probe config denies
    every permission (`action: "*"`), has no MCP servers, runs with
    `OPENCODE_CONFIG_DIR` + `--standalone`, uses `--archived`, and is deleted
    afterwards. Never test against the global config or the selected profile's

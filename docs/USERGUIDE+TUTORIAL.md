@@ -167,7 +167,10 @@ ocs launch work
 
 `launch` starts `opencode --standalone` with
 `OPENCODE_CONFIG_DIR=~/.config/ocstudio/runtime/work`. OpenCode now sees only
-the profile's skills and servers. It runs in the profile's launch directory —
+the profile's skills and servers. It also creates a session with the profile's
+model and agent and opens it, so the TUI cannot substitute its last-used model;
+inherited `OPENCODE_MODEL`/`OPENCODE_CONFIG*` variables are cleared for the
+launch. It runs in the profile's launch directory —
 set it with the GUI's **Dir…** button, or override it per launch with
 `--directory` (which must come before the `--` passthrough arguments).
 
@@ -514,6 +517,14 @@ remove it from the profile's `skills` list.
 Check that the session is on the `ocstudio-*` agent. Existing sessions keep the
 agent chosen when they were created. Use `/agent` or start a new session; use
 `ocs launch` for hard isolation.
+
+**`ocs launch` opened a different model.**
+The launch pre-creates a session carrying the profile model/agent and passes
+`--session`, which fixes the TUI's last-used-model behaviour. If the model still
+shows as unavailable, its provider is not in `~/.config/ocstudio/runtime/<profile>/opencode.jsonc`;
+the runtime is generated from your global config, so add the provider there and
+re-apply. If you passed `--session`, `--continue`, `-s` or `-c`, the launch
+respects your choice; `--prompt` opens without a prepared session.
 
 **A server will not measure.**
 `HTTP 401 (needs OAuth/headers)` means the probe does not have credentials.
