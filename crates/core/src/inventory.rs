@@ -302,7 +302,7 @@ fn config_paths(cwd: &Path) -> Vec<PathBuf> {
     paths
 }
 
-fn parse_config(path: &Path) -> Option<serde_json::Value> {
+pub(crate) fn parse_config(path: &Path) -> Option<serde_json::Value> {
     let text = read(path)?;
     json5::from_str::<serde_json::Value>(&text).ok()
 }

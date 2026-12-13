@@ -5,7 +5,7 @@
 //! actually reach. The result is cached so the GUI can render immediately and
 //! refresh in the background.
 
-use crate::inventory::studio_root;
+use crate::inventory::{opencode_config_dir, parse_config, studio_root};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -296,6 +296,44 @@ fn tail(text: &str, limit: usize) -> String {
     format!("…{tail}")
 }
 
+/// Provider declarations from the user's global config. The probe runs with an
+/// isolated `OPENCODE_CONFIG_DIR`, so a provider defined only there (a local
+/// OpenAI-compatible server, for example) would otherwise be unknown to
+/// OpenCode and the test would report "Model unavailable".
+fn global_providers() -> (Option<serde_json::Value>, Option<serde_json::Value>) {
+    let mut legacy = serde_json::Map::new();
+    let mut current = serde_json::Map::new();
+    for path in global_config_paths() {
+        let Some(value) = parse_config(&path) else {
+            continue;
+        };
+        if let Some(map) = value.get("provider").and_then(|x| x.as_object()) {
+            for (id, cfg) in map {
+                legacy.insert(id.clone(), cfg.clone());
+            }
+        }
+        if let Some(map) = value.get("providers").and_then(|x| x.as_object()) {
+            for (id, cfg) in map {
+                current.insert(id.clone(), cfg.clone());
+            }
+        }
+    }
+    let legacy = (!legacy.is_empty()).then_some(serde_json::Value::Object(legacy));
+    let current = (!current.is_empty()).then_some(serde_json::Value::Object(current));
+    (legacy, current)
+}
+
+fn global_config_paths() -> Vec<std::path::PathBuf> {
+    if let Some(path) = std::env::var_os("OPENCODE_CONFIG") {
+        return vec![std::path::PathBuf::from(path)];
+    }
+    let dir = opencode_config_dir();
+    ["opencode.json", "opencode.jsonc"]
+        .iter()
+        .map(|name| dir.join(name))
+        .collect()
+}
+
 /// Send a tiny prompt to `model` with a minimal isolated config: no skills, no
 /// MCP servers, no project instructions. This proves the credential, provider
 /// and model id work without paying for the real catalog.
@@ -321,13 +359,20 @@ pub fn test_connection(model: &str) -> TestResult {
     let _ = fs::create_dir_all(&dir);
     // Deny every tool: the probe is a pure model call, so the prompt stays
     // tiny (~650 tokens) and no tool can run during the test.
-    let config = serde_json::json!({
+    let mut config = serde_json::json!({
         "$schema": "https://opencode.ai/config.json",
         "permissions": [
             { "action": "*", "resource": "*", "effect": "deny" }
         ],
         "mcp": { "servers": {} }
     });
+    let (provider, providers) = global_providers();
+    if let Some(provider) = provider {
+        config["provider"] = provider;
+    }
+    if let Some(providers) = providers {
+        config["providers"] = providers;
+    }
     if let Err(e) = fs::write(
         dir.join("opencode.jsonc"),
         serde_json::to_string_pretty(&config).unwrap_or_default(),
