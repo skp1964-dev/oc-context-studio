@@ -174,11 +174,161 @@ pub fn opencode_bin() -> String {
     "opencode".to_string()
 }
 
+/// Expand a leading `~/`, resolve a relative path against the current
+/// directory, and require the result to be an existing directory.
+pub fn resolve_dir(raw: &str) -> Result<PathBuf> {
+    let mut path = crate::profile::expand_tilde(raw);
+    if path.is_relative() {
+        let base = std::env::current_dir().context("resolve directory")?;
+        path = base.join(path);
+    }
+    anyhow::ensure!(
+        path.is_dir(),
+        "directory does not exist: {}",
+        path.display()
+    );
+    Ok(path)
+}
+
+/// The working directory configured for this profile's launch, if any.
+pub fn resolve_launch_cwd(profile: &Profile) -> Result<Option<PathBuf>> {
+    match profile
+        .launch_cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Ok(Some(resolve_dir(raw)?)),
+        None => Ok(None),
+    }
+}
+
+/// Single-quote `s` so it can be embedded safely in a POSIX shell command.
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Terminals we know how to drive, in preference order. `st` is deliberately
+/// excluded: it is frequently Sublime Text rather than a terminal.
+const TERMINALS: [&str; 7] = [
+    "kitty",
+    "foot",
+    "alacritty",
+    "xterm",
+    "konsole",
+    "wezterm",
+    "gnome-terminal",
+];
+
+fn on_path(name: &str) -> bool {
+    let Some(paths) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&paths).any(|dir| dir.join(name).is_file())
+}
+
+/// The first known terminal available, honouring `$TERMINAL` when it names one
+/// we can drive. Returns the terminal's program name.
+pub fn detect_terminal() -> Option<String> {
+    if let Ok(term) = std::env::var("TERMINAL") {
+        let name = Path::new(term.trim())
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|n| TERMINALS.contains(n) && on_path(n));
+        if let Some(name) = name {
+            return Some(name.to_string());
+        }
+    }
+    TERMINALS
+        .iter()
+        .copied()
+        .find(|t| on_path(t))
+        .map(String::from)
+}
+
+/// The argv that runs the `sh -c` script `cmd` inside `term`.
+fn terminal_argv(term: &str, cmd: &str) -> Vec<String> {
+    let sh = ["sh".to_string(), "-c".to_string(), cmd.to_string()];
+    match term {
+        // kitty and foot take the program as positional arguments.
+        "kitty" | "foot" => sh.to_vec(),
+        // -e must come last; everything after it is the command.
+        "alacritty" | "xterm" | "konsole" => {
+            let mut v = vec!["-e".to_string()];
+            v.extend(sh);
+            v
+        }
+        // `--` stops option parsing so `-c` is not read as a terminal flag.
+        "wezterm" => {
+            let mut v = vec!["start".to_string(), "--".to_string()];
+            v.extend(sh);
+            v
+        }
+        // Everything after `--` is the command.
+        _ => {
+            let mut v = vec!["--".to_string()];
+            v.extend(sh);
+            v
+        }
+    }
+}
+
+/// The shell script a terminal runs: optional `cd`, then the OpenCode
+/// invocation with the isolated runtime config. Pure so it can be tested.
+fn launch_script(cwd: Option<&Path>, runtime: &Path, opencode: &str, args: &[String]) -> String {
+    let mut script = String::new();
+    if let Some(dir) = cwd {
+        script.push_str(&format!(
+            "cd {} && ",
+            shell_quote(&dir.display().to_string())
+        ));
+    }
+    script.push_str(&format!(
+        "OPENCODE_CONFIG_DIR={} exec {} --standalone",
+        shell_quote(&runtime.display().to_string()),
+        shell_quote(opencode)
+    ));
+    for a in args {
+        script.push(' ');
+        script.push_str(&shell_quote(a));
+    }
+    script
+}
+
+/// Launch OpenCode for `profile` inside a terminal emulator so the session is
+/// visible. `cwd` is the directory to run in (`None` keeps the terminal's own
+/// directory). Returns the name of the terminal that was started.
+pub fn launch_in_terminal(
+    profile: &Profile,
+    inv: &Inventory,
+    args: &[String],
+    cwd: Option<&Path>,
+) -> Result<String> {
+    let cfg = write_runtime(profile, inv)?;
+    let runtime = cfg.parent().context("runtime dir")?;
+    let opencode = opencode_bin();
+    let script = launch_script(cwd, runtime, &opencode, args);
+
+    let term = detect_terminal().context(
+        "no supported terminal found (tried $TERMINAL, kitty, foot, alacritty, xterm, \
+         konsole, wezterm, gnome-terminal)",
+    )?;
+    Command::new(&term)
+        .args(terminal_argv(&term, &script))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("start {term}"))?;
+    Ok(term)
+}
+
 pub fn launch(
     profile: &Profile,
     inv: &Inventory,
     args: &[String],
     wait: bool,
+    cwd: Option<&Path>,
 ) -> Result<Option<Child>> {
     let cfg = write_runtime(profile, inv)?;
     let dir = cfg.parent().context("runtime dir")?;
@@ -189,6 +339,9 @@ pub fn launch(
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
+    if let Some(cwd) = cwd {
+        cmd.current_dir(cwd);
+    }
     if wait {
         let status = cmd.status().context("start opencode")?;
         anyhow::ensure!(status.success(), "opencode exited with {status}");
@@ -213,4 +366,96 @@ pub fn studio_paths() -> (PathBuf, PathBuf) {
         studio_root().join("profiles"),
         studio_root().join("runtime"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quotes_single() {
+        assert_eq!(shell_quote("abc"), "'abc'");
+        assert_eq!(shell_quote("a b'c"), "'a b'\\''c'");
+        assert_eq!(shell_quote(""), "''");
+    }
+
+    #[test]
+    fn terminal_argv_shapes() {
+        assert_eq!(
+            terminal_argv("kitty", "CMD"),
+            ["sh".to_string(), "-c".into(), "CMD".into()]
+        );
+        assert_eq!(
+            terminal_argv("foot", "CMD"),
+            ["sh".to_string(), "-c".into(), "CMD".into()]
+        );
+        for term in ["alacritty", "xterm", "konsole"] {
+            assert_eq!(
+                terminal_argv(term, "CMD"),
+                ["-e".to_string(), "sh".into(), "-c".into(), "CMD".into()],
+                "{term}"
+            );
+        }
+        assert_eq!(
+            terminal_argv("wezterm", "CMD"),
+            [
+                "start".to_string(),
+                "--".into(),
+                "sh".into(),
+                "-c".into(),
+                "CMD".into()
+            ]
+        );
+        // Fallback (gnome-terminal and anything else): `--` stops option parsing.
+        assert_eq!(
+            terminal_argv("gnome-terminal", "CMD"),
+            ["--".to_string(), "sh".into(), "-c".into(), "CMD".into()]
+        );
+    }
+
+    #[test]
+    fn script_orders_cd_before_exec() {
+        let s = launch_script(
+            Some(Path::new("/work dir")),
+            Path::new("/rt cfg"),
+            "/bin/opencode",
+            &["--model".to_string(), "a'b".to_string()],
+        );
+        assert_eq!(
+            s,
+            "cd '/work dir' && OPENCODE_CONFIG_DIR='/rt cfg' exec '/bin/opencode' \
+             --standalone '--model' 'a'\\''b'"
+        );
+    }
+
+    #[test]
+    fn script_without_cwd_has_no_cd() {
+        let s = launch_script(None, Path::new("/rt"), "/bin/opencode", &[]);
+        assert_eq!(
+            s,
+            "OPENCODE_CONFIG_DIR='/rt' exec '/bin/opencode' --standalone"
+        );
+    }
+
+    #[test]
+    fn resolve_dir_rejects_missing() {
+        assert!(resolve_dir("/definitely/not/a/dir-9f3a2b").is_err());
+        // An existing absolute directory resolves unchanged.
+        assert_eq!(resolve_dir("/").unwrap(), PathBuf::from("/"));
+        // Relative paths resolve against the current directory.
+        assert!(resolve_dir("src").is_ok());
+    }
+
+    #[test]
+    fn launch_cwd_resolution() {
+        let mut p = Profile::new("x");
+        assert!(resolve_launch_cwd(&p).unwrap().is_none());
+        // Blank or whitespace-only values count as unset.
+        p.launch_cwd = Some("   ".into());
+        assert!(resolve_launch_cwd(&p).unwrap().is_none());
+        p.launch_cwd = Some("/definitely/not/a/dir-9f3a2b".into());
+        assert!(resolve_launch_cwd(&p).is_err());
+        p.launch_cwd = Some("/".into());
+        assert_eq!(resolve_launch_cwd(&p).unwrap(), Some(PathBuf::from("/")));
+    }
 }

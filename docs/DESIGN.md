@@ -285,7 +285,8 @@ avoids side effects.
   "skills": ["opencode", "report", "find-skills"],
   "servers": [],
   "hard_off": ["context7", "..."],
-  "extra_instructions": []
+  "extra_instructions": [],
+  "launch_cwd": "~/code/work"
 }
 ```
 
@@ -402,6 +403,20 @@ only reliable way to switch a global server off without editing the global file.
 OPENCODE_CONFIG_DIR=<runtime> opencode --standalone
 ```
 
+The working directory is the profile's `launch_cwd` (a leading `~/` is
+expanded, relative paths resolve against the current directory), or the
+`--directory` override, which wins over the stored value.
+
+The GUI's Launch button instead opens that command inside a terminal emulator
+so the session stays visible. Detection honours `$TERMINAL` when it names a
+known terminal, then falls back to kitty, foot, alacritty, xterm, konsole,
+wezterm, gnome-terminal; `st` is excluded because it is frequently Sublime
+Text rather than a terminal. The command is wrapped as
+`sh -c 'cd <dir> && OPENCODE_CONFIG_DIR=<runtime> exec opencode --standalone …'`
+with every path and argument single-quoted: inline `cd` and environment avoid
+the per-terminal differences in cwd/env flags, and `exec` keeps the shell from
+outliving the session.
+
 `--standalone` guarantees a private server that inherited the environment; the
 shared background service would keep its original config. Credentials and
 sessions live in the data directory and remain shared — profiles are context
@@ -424,9 +439,11 @@ choices, not accounts.
 
 Immediate-mode egui (eframe 0.31) with no async runtime.
 
-- Top bar: profile picker, New/Clone/Delete, Refresh, Save/Apply/Launch/Revert,
-  name, model, window with presets. Every control carries a explanatory tooltip
-  (what it changes, what it costs, and the relevant file path).
+- Top bar: profile picker, New/Clone/Delete, Refresh, Save, Apply, Revert,
+  Launch, Dir… (folder picker for the profile's `launch_cwd`), name, model,
+  window with presets. Every control carries an explanatory tooltip (what it
+  changes, what it costs, and the relevant file path). The folder picker runs
+  `rfd` on a worker thread so the portal dialog never blocks the render loop.
 - Left: profile list with counts; inventory summary.
 - Center tabs:
   - **Skills** — checkbox + exact cost + source + "denied globally" tag;

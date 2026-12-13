@@ -176,6 +176,10 @@ enum Cmd {
     Launch {
         #[arg(add = ArgValueCompleter::new(complete_profile))]
         name: String,
+        /// Working directory to launch OpenCode in; overrides the profile's
+        /// persisted launch directory.
+        #[arg(long, value_name = "DIR")]
+        directory: Option<PathBuf>,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -667,13 +671,25 @@ fn run() -> Result<()> {
             );
             println!("launch:  ocs launch {name}");
         }
-        Cmd::Launch { name, args } => {
+        Cmd::Launch {
+            name,
+            directory,
+            args,
+        } => {
             let i = inv(None)?;
             let p = profile::load(&name)?;
             if let Some(m) = &p.model {
                 ocstudio_core::models::remember(m);
             }
-            apply::launch(&p, &i, &args, true)?;
+            // Effective working directory: the --directory override wins,
+            // otherwise the profile's persisted launch directory.
+            let cwd = match directory.as_deref() {
+                Some(d) => Some(apply::resolve_dir(
+                    d.to_str().context("--directory must be valid UTF-8")?,
+                )?),
+                None => apply::resolve_launch_cwd(&p)?,
+            };
+            apply::launch(&p, &i, &args, true, cwd.as_deref())?;
         }
         Cmd::Revert { name } => {
             let p = profile::load(&name)?;

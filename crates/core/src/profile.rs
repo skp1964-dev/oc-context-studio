@@ -45,6 +45,10 @@ pub struct Profile {
     pub hard_off: Vec<String>,
     #[serde(default)]
     pub extra_instructions: Vec<String>,
+    /// Working directory used when this profile is launched. `None` means the
+    /// launcher's current directory. Persisted so the choice survives launches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_cwd: Option<String>,
 }
 
 impl Profile {
@@ -58,6 +62,7 @@ impl Profile {
             servers: Vec::new(),
             hard_off: Vec::new(),
             extra_instructions: Vec::new(),
+            launch_cwd: None,
         }
     }
 

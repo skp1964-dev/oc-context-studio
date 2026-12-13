@@ -157,6 +157,8 @@ struct App {
     test_window: bool,
     onboard: Option<OnboardState>,
     onboard_rx: Option<Receiver<OnboardMsg>>,
+    folder_rx: Option<Receiver<Option<PathBuf>>>,
+    folder_picking: bool,
 }
 
 impl App {
@@ -191,6 +193,8 @@ impl App {
             test_window: false,
             onboard: None,
             onboard_rx: None,
+            folder_rx: None,
+            folder_picking: false,
         };
         app.reload_profiles();
         if app.profiles.is_empty() {
@@ -294,6 +298,61 @@ impl App {
                 ctx.request_repaint_after(Duration::from_millis(250));
             }
             Err(TryRecvError::Disconnected) => self.models_loading = false,
+        }
+    }
+
+    /// Open a native folder picker on a worker thread: the portal dialog must
+    /// never block the render loop.
+    fn start_folder_pick(&mut self) {
+        if self.folder_picking {
+            return;
+        }
+        let Some(p) = self.cur() else {
+            self.status = "Select a profile first".to_string();
+            return;
+        };
+        // Start in the profile's launch directory when it exists.
+        let start = p
+            .launch_cwd
+            .as_deref()
+            .map(profile::expand_tilde)
+            .filter(|d| d.is_dir())
+            .unwrap_or_else(|| self.cwd.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.folder_rx = Some(rx);
+        self.folder_picking = true;
+        self.status = "Choose the launch directory…".to_string();
+        std::thread::spawn(move || {
+            let picked = rfd::FileDialog::new()
+                .set_title("Working directory for the session")
+                .set_directory(start)
+                .pick_folder();
+            let _ = tx.send(picked);
+        });
+    }
+
+    fn drain_folder(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.folder_rx.take() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Some(path)) => {
+                self.folder_picking = false;
+                if let Some(p) = self.cur_mut() {
+                    p.launch_cwd = Some(path.display().to_string());
+                    self.dirty = true;
+                }
+                self.status = format!("Launch directory set to {}", path.display());
+            }
+            Ok(None) => {
+                self.folder_picking = false;
+                self.status = "Folder picker cancelled".to_string();
+            }
+            Err(TryRecvError::Empty) => {
+                self.folder_rx = Some(rx);
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
+            Err(TryRecvError::Disconnected) => self.folder_picking = false,
         }
     }
 
@@ -847,8 +906,12 @@ impl App {
                 }
                 match action {
                     Action::Launch => {
-                        apply::launch(&p, &self.inv, &[], false)?;
-                        Ok(format!("Launched {} in a private server", p.name))
+                        let cwd = apply::resolve_launch_cwd(&p)?;
+                        let term = apply::launch_in_terminal(&p, &self.inv, &[], cwd.as_deref())?;
+                        Ok(format!(
+                            "Launched {} in {term} with a private server",
+                            p.name
+                        ))
                     }
                     Action::Apply => Ok(format!(
                         "Applied: agent {} + runtime {}",
@@ -922,10 +985,12 @@ impl eframe::App for App {
         self.drain_models(ctx);
         self.drain_test(ctx);
         self.drain_onboard(ctx);
+        self.drain_folder(ctx);
         let mut action: Option<Action> = None;
         let mut measure_req: Option<bool> = None;
         let mut test_req: Option<String> = None;
         let mut export_req: Option<String> = None;
+        let mut pick_folder = false;
 
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             let mut picked: Option<usize> = None;
@@ -1024,16 +1089,6 @@ impl eframe::App for App {
                     action = Some(Action::Apply);
                 }
                 if ui
-                    .button("Launch")
-                    .on_hover_text(
-                        "Save, regenerate the runtime config and start OpenCode with a private \
-                         server (OPENCODE_CONFIG_DIR + --standalone).",
-                    )
-                    .clicked()
-                {
-                    action = Some(Action::Launch);
-                }
-                if ui
                     .small_button("Revert")
                     .on_hover_text(
                         "Remove the generated ocstudio-* agent and runtime directory. The profile \
@@ -1043,6 +1098,27 @@ impl eframe::App for App {
                 {
                     action = Some(Action::Revert);
                 }
+                if ui
+                    .button("Launch")
+                    .on_hover_text(
+                        "Save, regenerate the runtime config and open OpenCode in a terminal \
+                         emulator (private server) in the profile's launch directory.",
+                    )
+                    .clicked()
+                {
+                    action = Some(Action::Launch);
+                }
+                let dir_hint = match self.cur().and_then(|p| p.launch_cwd.as_deref()) {
+                    Some(dir) => format!("Launch directory: {dir}. Click to change it."),
+                    None => "No launch directory set; the terminal opens in its own directory. \
+                             Click to choose one."
+                        .to_string(),
+                };
+                ui.add_enabled_ui(!self.folder_picking, |ui| {
+                    if ui.small_button("Dir…").on_hover_text(dir_hint).clicked() {
+                        pick_folder = true;
+                    }
+                });
             });
             ui.horizontal(|ui| {
                 ui.label("Name").on_hover_text(
@@ -1868,6 +1944,9 @@ impl eframe::App for App {
         }
         if let Some(all) = measure_req {
             self.start_measure(all);
+        }
+        if pick_folder {
+            self.start_folder_pick();
         }
         if let Some(a) = action {
             self.run(a);

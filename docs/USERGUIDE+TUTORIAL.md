@@ -166,7 +166,9 @@ ocs launch work
 
 `launch` starts `opencode --standalone` with
 `OPENCODE_CONFIG_DIR=~/.config/ocstudio/runtime/work`. OpenCode now sees only
-the profile's skills and servers.
+the profile's skills and servers. It runs in the profile's launch directory —
+set it with the GUI's **Dir…** button, or override it per launch with
+`--directory` (which must come before the `--` passthrough arguments).
 
 To use the soft agent in your normal OpenCode window, press Tab (or `/agent`)
 and choose `ocstudio-work`. No restart is needed.
@@ -196,9 +198,10 @@ ocstudio --profile work
 ocstudio --profile work --tab mcp
 ```
 
-- **Top bar** — profile picker, New/Clone/Delete, Refresh, Save, Apply, Launch,
-  Revert; name, model and context window (32k/128k/200k/1M presets). Every
-  control has a tooltip; hover for what it does and what it costs.
+- **Top bar** — profile picker, New/Clone/Delete, Refresh, Save, Apply, Revert,
+  Launch, Dir…; name, model and context window (32k/128k/200k/1M presets). Every
+  control has a tooltip; hover for what it does and what it costs. **Dir…**
+  picks the directory the GUI's Launch opens the session in.
 - **Left panel** — profiles with skill/server counts; inventory summary.
 - **Skills tab** — checkbox per skill, exact cost, source root, `denied globally`
   tag, filter, All/None.
@@ -271,7 +274,9 @@ The budget bar turns amber above 55% and red above 80%. The GUI runs measurement
 on a background thread, so costs update while it works.
 
 Applying from the GUI saves the profile first. `Launch` applies, writes the
-runtime directory and starts a private OpenCode server.
+runtime directory and opens OpenCode in a terminal emulator — the session
+stays visible — in the profile's launch directory. **Dir…** at the end of the
+top bar sets that directory; the tooltip shows the current value.
 
 ## 5. Recipes
 
@@ -434,7 +439,7 @@ ocs test-model <provider/model>
 ocs measure [--all] [--server NAME]... [--timeout SECS] [--json] [--cwd DIR]
 ocs budget PROFILE [--json] [--cwd DIR]
 ocs apply PROFILE
-ocs launch PROFILE [-- OPENCODE ARGS...]
+ocs launch PROFILE [--directory DIR] [-- OPENCODE ARGS...]
 ocs revert PROFILE
 ocs profile list
 ocs profile new NAME [--preset full|lean|empty] [--from PROFILE]
@@ -452,6 +457,7 @@ Examples:
 ocs profile set work --rm-skill azure-ai --add-skill kicad
 ocs profile set work --window 200000 --model deepseek/deepseek-v4-pro
 ocs launch work -- --continue
+ocs launch work --directory ~/code/work -- --continue
 ocs scan --json | jq '.servers[] | select(.measured)'
 ```
 
