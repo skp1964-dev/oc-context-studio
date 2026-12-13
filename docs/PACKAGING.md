@@ -37,6 +37,7 @@ The package installs:
 /usr/share/applications/ocstudio.desktop
 /usr/share/icons/hicolor/scalable/apps/ocstudio.svg
 /usr/share/man/man1/{ocs,ocstudio}.1.gz
+/usr/share/bash-completion/completions/ocs
 ```
 
 ### Build locally

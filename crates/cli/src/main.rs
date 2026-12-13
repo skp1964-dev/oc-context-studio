@@ -1,5 +1,5 @@
 use anyhow::{bail, Context, Result};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use ocstudio_core::doctor::{doctor, Level};
 use ocstudio_core::{apply, inventory, profile, Inventory, Profile};
 use std::path::PathBuf;
@@ -58,6 +58,12 @@ enum Cmd {
     },
     /// Test a model connection with a tiny isolated prompt.
     TestModel { model: String },
+    /// Print a shell completion script.
+    Completions {
+        /// Shell to generate for.
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
+    },
     /// Show detected models or the recently used list.
     Models {
         /// Print the recent models instead of the detected catalog.
@@ -407,6 +413,10 @@ fn run() -> Result<()> {
             } else {
                 bail!("connection failed: {}", r.error);
             }
+        }
+        Cmd::Completions { shell } => {
+            let mut cmd = Cli::command();
+            clap_complete::generate(shell, &mut cmd, "ocs", &mut std::io::stdout());
         }
         Cmd::Models {
             recent,

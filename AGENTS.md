@@ -16,6 +16,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test                     # core unit tests
 ./target/release/ocs scan      # smoke test against the real machine
 ./target/release/ocs models    # detected provider/model list
+./target/release/ocs completions bash | head
 ./target/release/ocs skill list
 ./target/release/ocs mcp list
 make install                   # ~/.local/bin

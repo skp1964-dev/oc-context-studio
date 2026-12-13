@@ -2,9 +2,10 @@ PREFIX ?= $(HOME)/.local/bin
 DESKTOP_DIR ?= $(HOME)/.local/share/applications
 ICON_DIR ?= $(HOME)/.local/share/icons/hicolor/scalable/apps
 AUTOSTART_DIR ?= $(HOME)/.config/autostart
+BASH_COMPLETION_DIR ?= $(HOME)/.local/share/bash-completion/completions
 EXEC = $(PREFIX)/ocstudio
 
-.PHONY: build install install-desktop install-autostart uninstall-autostart test clean
+.PHONY: build install install-desktop install-autostart install-completions uninstall-autostart test clean
 
 build:
 	cargo build --release
@@ -23,6 +24,12 @@ install-desktop:
 	-update-desktop-database $(DESKTOP_DIR) 2>/dev/null || true
 	-gtk-update-icon-cache -f -t $(HOME)/.local/share/icons/hicolor 2>/dev/null || true
 	@echo "menu entry: $(DESKTOP_DIR)/ocstudio.desktop"
+
+# Bash completion for ocs (start a new shell to pick it up).
+install-completions: install
+	install -d $(BASH_COMPLETION_DIR)
+	$(PREFIX)/ocs completions bash > $(BASH_COMPLETION_DIR)/ocs
+	@echo "bash completion: $(BASH_COMPLETION_DIR)/ocs"
 
 # Menu entry + start on login.
 install-autostart: install-desktop

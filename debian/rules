@@ -27,6 +27,9 @@ override_dh_auto_install:
 		> debian/oc-context-studio/usr/share/applications/ocstudio.desktop
 	install -Dm644 packaging/ocstudio.svg \
 		debian/oc-context-studio/usr/share/icons/hicolor/scalable/apps/ocstudio.svg
+	install -d debian/oc-context-studio/usr/share/bash-completion/completions
+	target/release/ocs completions bash \
+		> debian/oc-context-studio/usr/share/bash-completion/completions/ocs
 
 override_dh_auto_clean:
 	cargo clean || true
