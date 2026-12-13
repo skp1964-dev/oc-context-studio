@@ -40,7 +40,10 @@ Start OpenCode with the profile's config directory and a private server.
 Remove the generated agent and runtime directory.
 .TP
 .B completions \fISHELL\fP
-Print a completion script for bash, zsh, fish, powershell or elvish.
+Print a static completion script for bash, zsh, fish, powershell or elvish.
+For dynamic bash completion (profile, skill, server and model names), source
+the output of \fBCOMPLETE=bash ocs\fP; the packaged completion file does this
+automatically.
 .TP
 .B models
 List the detected model catalog, or with \fB\-\-recent\fP the recently used

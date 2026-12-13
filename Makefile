@@ -13,7 +13,9 @@ build:
 install: build
 	install -Dm755 target/release/ocs $(PREFIX)/ocs
 	install -Dm755 target/release/ocstudio $(PREFIX)/ocstudio
-	@echo "installed to $(PREFIX)"
+	install -d $(BASH_COMPLETION_DIR)
+	printf '%s\n' 'source <(COMPLETE=bash $(PREFIX)/ocs)' > $(BASH_COMPLETION_DIR)/ocs
+	@echo "installed to $(PREFIX); bash completion enabled"
 
 # Menu entry + icon.
 install-desktop:
@@ -26,9 +28,9 @@ install-desktop:
 	@echo "menu entry: $(DESKTOP_DIR)/ocstudio.desktop"
 
 # Bash completion for ocs (start a new shell to pick it up).
-install-completions: install
+install-completions:
 	install -d $(BASH_COMPLETION_DIR)
-	$(PREFIX)/ocs completions bash > $(BASH_COMPLETION_DIR)/ocs
+	printf '%s\n' 'source <(COMPLETE=bash $(PREFIX)/ocs)' > $(BASH_COMPLETION_DIR)/ocs
 	@echo "bash completion: $(BASH_COMPLETION_DIR)/ocs"
 
 # Menu entry + start on login.

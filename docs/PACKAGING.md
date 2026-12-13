@@ -37,8 +37,13 @@ The package installs:
 /usr/share/applications/ocstudio.desktop
 /usr/share/icons/hicolor/scalable/apps/ocstudio.svg
 /usr/share/man/man1/{ocs,ocstudio}.1.gz
-/usr/share/bash-completion/completions/ocs
+/usr/share/bash-completion/completions/ocs   # dynamic bootstrap
 ```
+
+The completion file is not a static 47 KB script: it contains
+`source <(COMPLETE=bash /usr/bin/ocs)` so bash-completion calls the installed
+binary for live profile, skill, server and model names. Bump the CLI and the
+completion follows automatically.
 
 ### Build locally
 

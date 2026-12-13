@@ -1,8 +1,82 @@
 use anyhow::{bail, Context, Result};
 use clap::{Args, CommandFactory, Parser, Subcommand};
+use clap_complete::engine::{ArgValueCompleter, CompletionCandidate};
 use ocstudio_core::doctor::{doctor, Level};
 use ocstudio_core::{apply, inventory, profile, Inventory, Profile};
+use std::ffi::OsStr;
 use std::path::PathBuf;
+
+fn candidates<I>(values: I, current: &OsStr) -> Vec<CompletionCandidate>
+where
+    I: IntoIterator<Item = String>,
+{
+    let current = current.to_string_lossy();
+    let mut values: Vec<String> = values
+        .into_iter()
+        .filter(|v| v.starts_with(current.as_ref()))
+        .collect();
+    values.sort();
+    values.dedup();
+    values.into_iter().map(CompletionCandidate::new).collect()
+}
+
+fn complete_profile(current: &OsStr) -> Vec<CompletionCandidate> {
+    candidates(
+        profile::list_profiles()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| p.name),
+        current,
+    )
+}
+
+fn inventory_here() -> Inventory {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    inventory::scan(&cwd)
+}
+
+fn complete_skill_ids(current: &OsStr) -> Vec<CompletionCandidate> {
+    candidates(inventory_here().skills.into_iter().map(|s| s.id), current)
+}
+
+fn complete_mcp_names(current: &OsStr) -> Vec<CompletionCandidate> {
+    candidates(
+        inventory_here().servers.into_iter().map(|s| s.name),
+        current,
+    )
+}
+
+fn complete_managed_skills(current: &OsStr) -> Vec<CompletionCandidate> {
+    candidates(
+        ocstudio_core::library::list_skills()
+            .into_iter()
+            .map(|(id, _)| id),
+        current,
+    )
+}
+
+fn complete_managed_mcps(current: &OsStr) -> Vec<CompletionCandidate> {
+    candidates(
+        ocstudio_core::library::mcp_library().servers.into_keys(),
+        current,
+    )
+}
+
+fn complete_models(current: &OsStr) -> Vec<CompletionCandidate> {
+    let current = current.to_string_lossy();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for model in ocstudio_core::models::load_recent()
+        .models
+        .into_iter()
+        .chain(ocstudio_core::models::load_cache().models)
+    {
+        if model.starts_with(current.as_ref()) && seen.insert(model.clone()) {
+            out.push(CompletionCandidate::new(model));
+        }
+    }
+    out
+}
 
 #[derive(Parser)]
 #[command(
@@ -26,6 +100,7 @@ enum Cmd {
     },
     /// Report context-waste problems.
     Doctor {
+        #[arg(add = ArgValueCompleter::new(complete_profile))]
         profile: Option<String>,
         #[arg(long)]
         cwd: Option<PathBuf>,
@@ -57,8 +132,11 @@ enum Cmd {
         cmd: McpCmd,
     },
     /// Test a model connection with a tiny isolated prompt.
-    TestModel { model: String },
-    /// Print a shell completion script.
+    TestModel {
+        #[arg(add = ArgValueCompleter::new(complete_models))]
+        model: String,
+    },
+    /// Print a static shell completion script (dynamic: COMPLETE=bash ocs).
     Completions {
         /// Shell to generate for.
         #[arg(value_enum)]
@@ -82,6 +160,7 @@ enum Cmd {
     },
     /// Show a profile's context budget.
     Budget {
+        #[arg(add = ArgValueCompleter::new(complete_profile))]
         name: String,
         #[arg(long)]
         json: bool,
@@ -89,23 +168,36 @@ enum Cmd {
         cwd: Option<PathBuf>,
     },
     /// Apply a profile: write the agent file and the isolated runtime config.
-    Apply { name: String },
+    Apply {
+        #[arg(add = ArgValueCompleter::new(complete_profile))]
+        name: String,
+    },
     /// Launch OpenCode with a profile (private server, isolated config dir).
     Launch {
+        #[arg(add = ArgValueCompleter::new(complete_profile))]
         name: String,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
     /// Remove the generated agent and runtime directory for a profile.
-    Revert { name: String },
+    Revert {
+        #[arg(add = ArgValueCompleter::new(complete_profile))]
+        name: String,
+    },
 }
 
 #[derive(Subcommand)]
 enum ProfileCmd {
     List,
     New(NewArgs),
-    Show { name: String },
-    Delete { name: String },
+    Show {
+        #[arg(add = ArgValueCompleter::new(complete_profile))]
+        name: String,
+    },
+    Delete {
+        #[arg(add = ArgValueCompleter::new(complete_profile))]
+        name: String,
+    },
     Set(SetArgs),
 }
 
@@ -113,6 +205,7 @@ enum ProfileCmd {
 enum SkillCmd {
     /// Install a skill from a local path, an HTTPS URL or github:owner/repo[/path].
     Add {
+        #[arg(value_hint = clap::ValueHint::AnyPath)]
         source: String,
         #[arg(long)]
         id: Option<String>,
@@ -122,7 +215,10 @@ enum SkillCmd {
     /// List managed skills.
     List,
     /// Remove a managed skill.
-    Remove { id: String },
+    Remove {
+        #[arg(add = ArgValueCompleter::new(complete_managed_skills))]
+        id: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -152,6 +248,7 @@ enum McpCmd {
     },
     /// Copy a managed server into the global OpenCode config (disabled by default).
     Export {
+        #[arg(add = ArgValueCompleter::new(complete_managed_mcps))]
         name: String,
         /// Export it enabled instead of disabled.
         #[arg(long)]
@@ -162,7 +259,10 @@ enum McpCmd {
     /// List managed MCP servers.
     List,
     /// Remove a managed MCP server.
-    Remove { name: String },
+    Remove {
+        #[arg(add = ArgValueCompleter::new(complete_managed_mcps))]
+        name: String,
+    },
 }
 
 fn kv(pairs: &[String]) -> Result<std::collections::BTreeMap<String, String>> {
@@ -183,7 +283,7 @@ fn kv(pairs: &[String]) -> Result<std::collections::BTreeMap<String, String>> {
 struct NewArgs {
     name: String,
     /// Start from an existing profile.
-    #[arg(long)]
+    #[arg(long, add = ArgValueCompleter::new(complete_profile))]
     from: Option<String>,
     /// full | lean | empty
     #[arg(long, default_value = "full")]
@@ -192,18 +292,19 @@ struct NewArgs {
 
 #[derive(Args)]
 struct SetArgs {
+    #[arg(add = ArgValueCompleter::new(complete_profile))]
     name: String,
-    #[arg(long = "add-skill", action = clap::ArgAction::Append)]
+    #[arg(long = "add-skill", action = clap::ArgAction::Append, add = ArgValueCompleter::new(complete_skill_ids))]
     add_skill: Vec<String>,
-    #[arg(long = "rm-skill", action = clap::ArgAction::Append)]
+    #[arg(long = "rm-skill", action = clap::ArgAction::Append, add = ArgValueCompleter::new(complete_skill_ids))]
     rm_skill: Vec<String>,
-    #[arg(long = "add-mcp", action = clap::ArgAction::Append)]
+    #[arg(long = "add-mcp", action = clap::ArgAction::Append, add = ArgValueCompleter::new(complete_mcp_names))]
     add_mcp: Vec<String>,
-    #[arg(long = "rm-mcp", action = clap::ArgAction::Append)]
+    #[arg(long = "rm-mcp", action = clap::ArgAction::Append, add = ArgValueCompleter::new(complete_mcp_names))]
     rm_mcp: Vec<String>,
-    #[arg(long = "hard-off", action = clap::ArgAction::Append)]
+    #[arg(long = "hard-off", action = clap::ArgAction::Append, add = ArgValueCompleter::new(complete_mcp_names))]
     hard_off: Vec<String>,
-    #[arg(long)]
+    #[arg(long, add = ArgValueCompleter::new(complete_models))]
     model: Option<String>,
     #[arg(long)]
     window: Option<usize>,
@@ -220,6 +321,7 @@ fn inv(cwd: Option<PathBuf>) -> Result<Inventory> {
 }
 
 fn main() {
+    clap_complete::CompleteEnv::with_factory(Cli::command).complete();
     if let Err(e) = run() {
         eprintln!("ocs: {e:#}");
         std::process::exit(1);

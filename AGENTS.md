@@ -187,6 +187,9 @@ screenshot if layout changed.
 - **Model popup focus.** The combo must use
   `PopupCloseBehavior::CloseOnClickOutside`, otherwise clicking the text field
   closes it. Close it programmatically with `ui.memory_mut(|m| m.close_popup())`.
+- **Dynamic completions must stay fast.** Value completers run `ocs` per
+  completion request and scan the inventory (~10 ms); never add network calls or
+  MCP probes there. `CompleteEnv` must run before any stdout in `main`.
 - **Never block the render loop.** Model detection, connection tests and MCP
   measurement run on threads with `mpsc`; drain them in `update` and request
   repaints.

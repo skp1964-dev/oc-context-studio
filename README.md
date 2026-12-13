@@ -67,7 +67,7 @@ From source:
 cargo build --release
 make install          # ocs + ocstudio into ~/.local/bin
 make install-desktop  # menu entry + icon
-make install-completions  # bash completion for ocs
+make install-completions  # bash completion for ocs (also done by make install)
 ```
 
 Requires Rust, and for the GUI the usual X11/Wayland + OpenGL dev libraries
