@@ -79,6 +79,31 @@ Requires Rust, and for the GUI the usual X11/Wayland + OpenGL dev libraries
 Debian packaging and the release process are documented in
 [`docs/PACKAGING.md`](docs/PACKAGING.md).
 
+## Development with mise
+
+The repository has a `prj` mise + Cargo configuration adapted to its Cargo
+workspace. To install the configured Rust toolchain and list tasks:
+
+```sh
+mise trust
+mise install
+mise tasks
+mise run build
+mise run test
+mise run run -- --help       # ocs CLI
+mise run run-gui             # ocstudio GUI (requires a display)
+```
+
+`mise run lint` follows the CI Clippy checks, `mise run fmt` formats all
+workspace crates, and `mise run package` builds the Debian binary package
+(see `docs/PACKAGING.md` for prerequisites). `mise run clean` removes only
+Cargo build artifacts. For dependencies, specify a workspace package, e.g.
+`mise run add -- --package ocstudio-core <dependency>`.
+
+`prj doctor` requires a version of prj that supports virtual Cargo
+workspaces. `prj init cargo <name>` creates a new directory; it does not
+adopt an existing project.
+
 ## Quick start
 
 ```sh
