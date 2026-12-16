@@ -1,0 +1,12 @@
+{
+  "name": "ocstudio-plugin",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./server": "./index.js"
+  },
+  "license": "MIT",
+  "description": "OC Context Studio — OpenCode server plugin. Shells out to the ocs CLI."
+}

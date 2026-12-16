@@ -1,4 +1,5 @@
 PREFIX ?= $(HOME)/.local/bin
+PLUGIN_DIR ?= $(HOME)/.local/share/ocstudio/plugins
 DESKTOP_DIR ?= $(HOME)/.local/share/applications
 ICON_DIR ?= $(HOME)/.local/share/icons/hicolor/scalable/apps
 AUTOSTART_DIR ?= $(HOME)/.config/autostart
@@ -15,7 +16,10 @@ install: build
 	install -Dm755 target/release/ocstudio $(PREFIX)/ocstudio
 	install -d $(BASH_COMPLETION_DIR)
 	printf '%s\n' 'source <(COMPLETE=bash $(PREFIX)/ocs)' > $(BASH_COMPLETION_DIR)/ocs
-	@echo "installed to $(PREFIX); bash completion enabled"
+	install -d $(PLUGIN_DIR)
+	rm -rf $(PLUGIN_DIR)/opencode $(PLUGIN_DIR)/rune
+	cp -r plugins/opencode plugins/rune $(PLUGIN_DIR)/
+	@echo "installed to $(PREFIX); plugins to $(PLUGIN_DIR); bash completion enabled"
 
 # Menu entry + icon.
 install-desktop:

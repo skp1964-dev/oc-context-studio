@@ -453,6 +453,13 @@ ocs profile set NAME [--add-skill ID]... [--rm-skill ID]...
                        [--add-mcp NAME]... [--rm-mcp NAME]...
                        [--hard-off NAME]... [--model P/M] [--window N]
                        [--description TEXT]
+ocs plugin status [--json]
+ocs plugin register-opencode [--scope global|project] [--package SPEC] [--force] [--dry-run]
+ocs plugin unregister-opencode
+ocs plugin register-rune [--dir PATH] [--target PATH]
+ocs plugin unregister-rune
+ocs plugin doctor
+ocs plugin-handshake
 ```
 
 Examples:
@@ -466,6 +473,32 @@ ocs scan --json | jq '.servers[] | select(.measured)'
 ```
 
 Exit codes: `0` success, `1` error (message on stderr).
+
+### Plugin surfaces
+
+The studio ships two thin JS plugin surfaces that shell out to `ocs`:
+
+- **OpenCode plugin** (`plugins/opencode`) — registers an `/ocstudio` command
+  plus tools (`ocstudio_profile_list`, `ocstudio_budget`, `ocstudio_apply_profile`,
+  …) in the OpenCode server.
+- **Rune plugin** (`plugins/rune`) — adds an "OC Context Studio" palette command,
+  keybind and panel to the opencode-rune desktop client.
+
+Register them with the `ocs plugin` commands above. `register-opencode` writes an
+entry into your real `~/.config/opencode/opencode.jsonc` (backed up first, never
+rewriting the rest of the file); `register-rune` copies the plugin folder into
+`~/.config/ocstudio/runtime/rune-plugins/ocstudio` and records the `ocs` path for
+it. `ocs plugin doctor` checks both registrations and binary discoverability.
+
+```sh
+ocs plugin register-opencode
+ocs plugin register-rune     # then restart Rune and run /ocstudio
+ocs plugin status            # what's registered and where
+ocs plugin doctor            # consistency + discoverability checks
+```
+
+`ocs plugin-handshake` returns a machine-readable `{version, commands}` contract
+so the plugins can detect schema drift.
 
 ## 8. Per-session switching without launching
 

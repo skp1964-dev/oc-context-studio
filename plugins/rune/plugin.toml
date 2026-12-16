@@ -1,0 +1,6 @@
+#:schema ../plugin.schema.json
+id = "ocstudio"
+name = "OC Context Studio"
+version = "0.1.0"
+contract = "1.14"
+description = "Inspect and apply OC Context Studio profiles from OpenCode."

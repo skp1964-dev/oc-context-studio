@@ -1,14 +1,14 @@
 //! Minimal, comment-preserving editor for OpenCode's JSONC configuration.
 //!
-//! Only the `mcp.servers.<name>` property is touched. The result is parsed with
-//! `json5` before it is written, and the original file is backed up first.
+//! Only `mcp.servers.<name>` and the `plugins` array are touched. The result is
+//! parsed with `json5` before it is written, and the original is backed up first.
 
 use crate::inventory::opencode_config_dir;
 use crate::library::{mcp_library, valid_name};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn skip_ws(text: &[u8], mut i: usize, end: usize) -> usize {
     loop {
@@ -268,6 +268,206 @@ pub fn upsert_server(text: &str, name: &str, config: &Value, force: bool) -> Res
     Ok(insert_prop(text, root_open, root_close, &mcp))
 }
 
+/// Find `"key": [ ... ]` (an array-valued property) inside an object.
+fn find_array_prop(
+    text: &[u8],
+    open: usize,
+    close: usize,
+    key: &str,
+) -> Option<(usize, usize, usize)> {
+    let mut i = open + 1;
+    while i < close {
+        i = skip_ws(text, i, close);
+        if i >= close || text[i] == b'}' {
+            break;
+        }
+        if text[i] != b'"' {
+            return None;
+        }
+        let key_start = i;
+        let key_end = scan_string(text, i, close)?;
+        let key_value = std::str::from_utf8(&text[i + 1..key_end - 1]).ok()?;
+        i = skip_ws(text, key_end, close);
+        if text.get(i) != Some(&b':') {
+            return None;
+        }
+        i = skip_ws(text, i + 1, close);
+        if text.get(i) == Some(&b'[') {
+            let vclose = matching(text, i, close)?;
+            if key_value == key {
+                return Some((key_start, i, vclose));
+            }
+            i = vclose + 1;
+        } else if text.get(i) == Some(&b'{') {
+            i = matching(text, i, close)? + 1;
+        } else {
+            i = skip_value(text, i, close)?;
+        }
+        i = skip_ws(text, i, close);
+        if text.get(i) == Some(&b',') {
+            i += 1;
+        }
+    }
+    None
+}
+
+/// Spans `(start, end)` of each top-level element of an array.
+fn array_elements(text: &[u8], open: usize, close: usize) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut i = open + 1;
+    while i < close {
+        i = skip_ws(text, i, close);
+        if i >= close {
+            break;
+        }
+        let Some(end) = skip_value(text, i, close) else {
+            break;
+        };
+        out.push((i, end));
+        i = skip_ws(text, end, close);
+        if i < close && text[i] == b',' {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The `package` identity of a `plugins` array element: the string itself, or
+/// the `package` field of an object entry.
+fn element_package(text: &str, start: usize, end: usize) -> Option<String> {
+    let v: Value = json5::from_str(&text[start..end]).ok()?;
+    match v {
+        Value::String(s) => Some(s),
+        Value::Object(o) => o.get("package")?.as_str().map(str::to_string),
+        _ => None,
+    }
+}
+
+/// Remove an array element span plus any trailing comma and whitespace.
+fn remove_element(text: &str, start: usize, end: usize) -> String {
+    let bytes = text.as_bytes();
+    let mut e = end;
+    while e < bytes.len() && matches!(bytes[e], b' ' | b'\t' | b'\r' | b'\n') {
+        e += 1;
+    }
+    if e < bytes.len() && bytes[e] == b',' {
+        e += 1;
+    }
+    let mut s = start;
+    while s > 0 && matches!(bytes[s - 1], b' ' | b'\t') {
+        s -= 1;
+    }
+    format!("{}{}", &text[..s], &text[e..])
+}
+
+/// Append `entry` (already serialised JSON) to an array, on its own line.
+fn append_array_element(text: &str, arr_open: usize, arr_close: usize, entry: &str) -> String {
+    let bytes = text.as_bytes();
+    let first = skip_ws(bytes, arr_open + 1, arr_close);
+    let indent = indent_before(text, arr_close);
+    if first >= arr_close {
+        return format!(
+            "{}\n{indent}  {entry}\n{indent}{}",
+            &text[..arr_open + 1],
+            &text[arr_close..]
+        );
+    }
+    let elems = array_elements(bytes, arr_open, arr_close);
+    let (_, last_end) = elems[elems.len() - 1];
+    let mut p = last_end;
+    while p < bytes.len() && matches!(bytes[p], b' ' | b'\t') {
+        p += 1;
+    }
+    if p < bytes.len() && bytes[p] == b',' {
+        // A trailing comma is already present: insert the entry after it.
+        let insert_at = p + 1;
+        format!(
+            "{}\n{indent}  {entry},{}",
+            &text[..insert_at],
+            &text[insert_at..]
+        )
+    } else {
+        // No trailing comma: add one, then the new entry.
+        format!("{},\n{indent}  {entry},{}", &text[..p], &text[p..])
+    }
+}
+
+/// Insert `entry` into the `plugins` array, refusing to clobber an existing
+/// entry with the same `package` unless `force` is set.
+pub fn upsert_plugin(text: &str, entry: &str, package: &str, force: bool) -> Result<String> {
+    let bytes = text.as_bytes();
+    let root_open = skip_ws(bytes, 0, bytes.len());
+    if bytes.get(root_open) != Some(&b'{') {
+        bail!("configuration is not a JSON object");
+    }
+    let root_close = matching(bytes, root_open, bytes.len()).context("unbalanced JSON object")?;
+
+    if let Some((_, arr_open, arr_close)) = find_array_prop(bytes, root_open, root_close, "plugins")
+    {
+        for (s, e) in array_elements(bytes, arr_open, arr_close) {
+            if element_package(text, s, e).as_deref() == Some(package) {
+                if !force {
+                    bail!("plugin '{package}' is already registered in the config (use force)");
+                }
+                let stripped = remove_element(text, s, e);
+                return upsert_plugin(&stripped, entry, package, false);
+            }
+        }
+        return Ok(append_array_element(text, arr_open, arr_close, entry));
+    }
+
+    // No plugins array: create one at the root.
+    let root_indent = indent_before(text, root_close);
+    let prop = format!("{root_indent}\"plugins\": [\n{root_indent}  {entry}\n{root_indent}]");
+    Ok(insert_prop(text, root_open, root_close, &prop))
+}
+
+/// Remove the `plugins` array entry with the given `package`. Returns the
+/// updated text and whether anything was removed.
+pub fn remove_plugin(text: &str, package: &str) -> Result<(String, bool)> {
+    let bytes = text.as_bytes();
+    let root_open = skip_ws(bytes, 0, bytes.len());
+    if bytes.get(root_open) != Some(&b'{') {
+        bail!("configuration is not a JSON object");
+    }
+    let root_close = matching(bytes, root_open, bytes.len()).context("unbalanced JSON object")?;
+    let Some((_, arr_open, arr_close)) = find_array_prop(bytes, root_open, root_close, "plugins")
+    else {
+        return Ok((text.to_string(), false));
+    };
+    for (s, e) in array_elements(bytes, arr_open, arr_close) {
+        if element_package(text, s, e).as_deref() == Some(package) {
+            return Ok((remove_element(text, s, e), true));
+        }
+    }
+    Ok((text.to_string(), false))
+}
+
+/// Back up `path` (when present) then atomically replace it with `updated`.
+pub fn write_config_atomic(
+    dir: &Path,
+    path: &Path,
+    updated: &str,
+    backup_label: &str,
+) -> Result<()> {
+    if path.is_file() {
+        let backup = dir
+            .join("backups")
+            .join(format!("{backup_label}-{}", crate::models::now_secs()));
+        fs::create_dir_all(&backup)?;
+        fs::copy(path, backup.join(path.file_name().unwrap_or_default()))?;
+    }
+    fs::create_dir_all(dir)?;
+    let tmp = path.with_extension("jsonc.tmp");
+    fs::write(&tmp, updated)?;
+    #[cfg(unix)]
+    if let Ok(meta) = fs::metadata(path) {
+        let _ = fs::set_permissions(&tmp, meta.permissions());
+    }
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 /// Copy a managed server into the global OpenCode config.
 pub fn export_mcp(name: &str, enabled: bool, force: bool) -> Result<PathBuf> {
     let mut config = mcp_library()
@@ -294,21 +494,7 @@ pub fn export_mcp(name: &str, enabled: bool, force: bool) -> Result<PathBuf> {
         bail!("inserted server could not be verified");
     }
 
-    if path.is_file() {
-        let backup = dir
-            .join("backups")
-            .join(format!("export-{}", crate::models::now_secs()));
-        fs::create_dir_all(&backup)?;
-        fs::copy(&path, backup.join(path.file_name().unwrap_or_default()))?;
-    }
-    fs::create_dir_all(&dir)?;
-    let tmp = path.with_extension("jsonc.tmp");
-    fs::write(&tmp, &updated)?;
-    #[cfg(unix)]
-    if let Ok(meta) = fs::metadata(&path) {
-        let _ = fs::set_permissions(&tmp, meta.permissions());
-    }
-    fs::rename(&tmp, &path)?;
+    write_config_atomic(&dir, &path, &updated, "export")?;
     Ok(path)
 }
 
@@ -390,5 +576,80 @@ mod tests {
         let out = upsert_server("{}", "srv", &sample(), false).unwrap();
         let parsed: Value = json5::from_str(&out).unwrap();
         assert!(parsed["mcp"]["servers"]["srv"].is_object());
+    }
+
+    #[test]
+    fn plugin_inserts_into_missing_array() {
+        let out = upsert_plugin(
+            "{\n  \"model\": \"x/y\"\n}\n",
+            "\"/p/ocstudio\"",
+            "/p/ocstudio",
+            false,
+        )
+        .unwrap();
+        let parsed: Value = json5::from_str(&out).unwrap();
+        assert_eq!(parsed["plugins"][0], "/p/ocstudio");
+        assert_eq!(parsed["model"], "x/y");
+    }
+
+    #[test]
+    fn plugin_appends_to_existing_array_preserving_comments() {
+        let text = "{\n  // keep\n  \"plugins\": [\n    \"/p/other\",\n  ],\n}\n";
+        let out = upsert_plugin(text, "\"/p/ocstudio\"", "/p/ocstudio", false).unwrap();
+        assert!(out.contains("// keep"));
+        let parsed: Value = json5::from_str(&out).unwrap();
+        let arr = parsed["plugins"].as_array().unwrap();
+        assert_eq!(arr.len(), 2);
+        assert_eq!(arr[0], "/p/other");
+        assert_eq!(arr[1], "/p/ocstudio");
+    }
+
+    #[test]
+    fn plugin_appends_to_single_line_array_without_comma() {
+        // Regression: appending to a single-element array that has no trailing
+        // comma must insert a comma separator, not `"a" {b}`.
+        let text = "{\"plugins\": [\"foreign/pkg\"]}\n";
+        let out = upsert_plugin(text, "\"/p/ocstudio\"", "/p/ocstudio", false).unwrap();
+        let parsed: Value = json5::from_str(&out).unwrap();
+        let arr = parsed["plugins"].as_array().unwrap();
+        assert_eq!(arr.len(), 2);
+        assert_eq!(arr[0], "foreign/pkg");
+        assert_eq!(arr[1], "/p/ocstudio");
+    }
+
+    #[test]
+    fn plugin_duplicate_needs_force() {
+        let text = "{\"plugins\": [{\"package\": \"/p/ocstudio\", \"options\": {}}]}\n";
+        assert!(upsert_plugin(text, "\"/p/ocstudio\"", "/p/ocstudio", false).is_err());
+        let out = upsert_plugin(text, "\"/p/ocstudio\"", "/p/ocstudio", true).unwrap();
+        let parsed: Value = json5::from_str(&out).unwrap();
+        assert_eq!(parsed["plugins"].as_array().unwrap().len(), 1);
+        assert_eq!(parsed["plugins"][0], "/p/ocstudio");
+    }
+
+    #[test]
+    fn plugin_object_entry_identity_is_package_field() {
+        // An object entry with a matching package field is our entry.
+        let text = "{\"plugins\": [{\"package\": \"/p/ocstudio\", \"options\": {\"a\": 1}}]}\n";
+        assert!(
+            upsert_plugin(text, "{\"package\": \"/p/ocstudio\"}", "/p/ocstudio", false).is_err()
+        );
+        let (_, removed) = remove_plugin(text, "/p/ocstudio").unwrap();
+        assert!(removed);
+    }
+
+    #[test]
+    fn plugin_remove_is_idempotent_and_scoped() {
+        let text = "{\"plugins\": [\"/p/one\", {\"package\": \"/p/ocstudio\"}]}\n";
+        let (out, removed) = remove_plugin(text, "/p/ocstudio").unwrap();
+        assert!(removed);
+        let parsed: Value = json5::from_str(&out).unwrap();
+        assert_eq!(parsed["plugins"].as_array().unwrap().len(), 1);
+        assert_eq!(parsed["plugins"][0], "/p/one");
+
+        // Removing an absent package removes nothing and reports it.
+        let (out2, removed2) = remove_plugin(text, "/p/missing").unwrap();
+        assert!(!removed2);
+        assert_eq!(out2, text);
     }
 }

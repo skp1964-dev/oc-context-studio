@@ -1,6 +1,8 @@
-# Plugin surfaces (proposal)
+# Plugin surfaces
 
-Status: **proposal** — nothing here is implemented yet. Drafted 2026-12-16.
+Status: **implemented (phase 1)** — the `ocs plugin` maintenance CLI and both JS
+packages (`plugins/opencode`, `plugins/rune`) ship and register against the host.
+Still planned: the RPC bridge, the `ocs serve` daemon, and `gui-experimental`.
 Read `DESIGN.md` first for the core architecture.
 
 This document proposes structuring oc-context-studio around three

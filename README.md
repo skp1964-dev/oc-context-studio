@@ -166,6 +166,7 @@ Broad denies first, allows last (last match wins). The plan separates:
 
 - [`docs/DESIGN.md`](docs/DESIGN.md) — architecture, OpenCode mechanics, failure modes.
 - [`docs/USERGUIDE+TUTORIAL.md`](docs/USERGUIDE+TUTORIAL.md) — install, tutorials, CLI reference.
+- [`docs/PLUGINS.md`](docs/PLUGINS.md) — plugin surfaces (OpenCode + Rune) and the `ocs plugin` CLI.
 - [`docs/PACKAGING.md`](docs/PACKAGING.md) — Debian package, CI and releases.
 - [`AGENTS.md`](AGENTS.md) — build/test notes and invariants for coding agents.
 
