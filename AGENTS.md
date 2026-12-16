@@ -224,5 +224,6 @@ screenshot if layout changed.
 ## Related docs
 
 - `docs/DESIGN.md` — architecture, OpenCode mechanics, failure modes, alternatives.
+- `docs/PLUGINS.md` — plugin surfaces (OpenCode / opencode-rune): bridge trade-offs, `ocs plugin` maintenance commands.
 - `docs/USERGUIDE+TUTORIAL.md` — install, tutorials, CLI reference, troubleshooting.
 - `README.md` — one-page overview.
