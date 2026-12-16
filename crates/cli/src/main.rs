@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::engine::{ArgValueCompleter, CompletionCandidate};
 use ocstudio_core::doctor::{doctor, Level};
-use ocstudio_core::{apply, inventory, ops, profile, Inventory, Profile};
+use ocstudio_core::{apply, inventory, ops, plugin, profile, Inventory, Profile};
 use std::ffi::OsStr;
 use std::path::PathBuf;
 
@@ -182,12 +182,25 @@ enum Cmd {
         directory: Option<PathBuf>,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
-    },
+            /// Launch in OpenCode Rune (desktop) instead of OpenCode server
+        #[arg(long)]
+        use_rune: bool,
+        /// Auto-prompt to choose between OpenCode and OpenCode Rune (if available)
+        #[arg(long)]
+        choose: bool,
+},
     /// Remove the generated agent and runtime directory for a profile.
     Revert {
         #[arg(add = ArgValueCompleter::new(complete_profile))]
         name: String,
     },
+    /// Register and manage the plugin surfaces (OpenCode + Rune).
+    Plugin {
+        #[command(subcommand)]
+        cmd: PluginCmd,
+    },
+    /// Machine-readable handshake for the plugin surfaces.
+    PluginHandshake,
 }
 
 #[derive(Subcommand)]
@@ -267,6 +280,58 @@ enum McpCmd {
         #[arg(add = ArgValueCompleter::new(complete_managed_mcps))]
         name: String,
     },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Scope {
+    Global,
+    Project,
+}
+
+#[derive(Subcommand)]
+enum PluginCmd {
+    /// Report plugin registration state.
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Register the OpenCode (server) plugin in the global config.
+    RegisterOpencode {
+        /// Which config to write: the real global config, or the project's.
+        #[arg(long, value_enum, default_value = "global")]
+        scope: Scope,
+        /// Plugin package path to write (default: the resolved install path).
+        #[arg(long, value_name = "SPEC")]
+        package: Option<String>,
+        /// Override the target config file (for testing).
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
+        /// Replace an existing entry with the same package.
+        #[arg(long)]
+        force: bool,
+        /// Print the edited config without writing it.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Remove the OpenCode plugin entry this tool wrote.
+    UnregisterOpencode {
+        /// Override the target config file (for testing).
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
+    },
+    /// Copy the Rune plugin into the plugin dir and record it.
+    RegisterRune {
+        /// Source plugin folder (default: the resolved install path).
+        #[arg(long, value_name = "PATH")]
+        dir: Option<PathBuf>,
+        /// Override the target plugin dir.
+        #[arg(long, value_name = "PATH")]
+        target: Option<PathBuf>,
+    },
+    /// Remove the Rune plugin folder this tool copied.
+    UnregisterRune,
+    /// Validate plugin registrations and discoverability.
+    Doctor,
 }
 
 #[derive(Args)]
@@ -629,6 +694,8 @@ fn run() -> Result<()> {
             name,
             directory,
             args,
+            use_rune,
+            choose,
         } => {
             let i = inv(None)?;
             let p = profile::load(&name)?;
@@ -640,15 +707,151 @@ fn run() -> Result<()> {
                 .map(|d| d.to_str().context("--directory must be valid UTF-8"))
                 .transpose()?;
             let cwd = ops::effective_launch_cwd(&p, dir)?;
-            apply::launch(&p, &i, &args, true, cwd.as_deref())?;
+
+            // Determine launch target
+            let target = if use_rune {
+                apply::LaunchTarget::OpenCodeRune
+            } else if choose {
+                apply::choose_launch_target()?
+            } else {
+                apply::LaunchTarget::OpenCode
+            };
+
+            match target {
+                apply::LaunchTarget::OpenCode => {
+                    apply::launch(&p, &i, &args, true, cwd.as_deref())?;
+                }
+                apply::LaunchTarget::OpenCodeRune => {
+                    if let Some(rune_bin) = apply::opencode_rune_bin() {
+                        apply::launch_in_rune(&rune_bin, &p, &i, &args, cwd.as_deref())?;
+                        println!("launched {} in OpenCode Rune", p.name);
+                    } else {
+                        eprintln!("warning: opencode-rune not found, falling back to opencode");
+                        apply::launch(&p, &i, &args, true, cwd.as_deref())?;
+                    }
+                }
+            }
         }
         Cmd::Revert { name } => {
             let p = profile::load(&name)?;
             apply::remove_agent(&p)?;
             println!("removed generated files for {name}");
         }
+        Cmd::Plugin { cmd } => match cmd {
+            PluginCmd::Status { json } => {
+                let s = plugin::status()?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&s)?);
+                } else {
+                    print_plugin_status(&s);
+                }
+            }
+            PluginCmd::RegisterOpencode {
+                scope,
+                package,
+                config,
+                force,
+                dry_run,
+            } => {
+                let args = plugin::OpencodeArgs {
+                    scope: match scope {
+                        Scope::Global => "global".into(),
+                        Scope::Project => "project".into(),
+                    },
+                    package,
+                    config,
+                    force,
+                    dry_run,
+                };
+                let r = plugin::register_opencode(&args)?;
+                if r.dry_run {
+                    if let Some(p) = &r.preview {
+                        print!("{p}");
+                    }
+                    eprintln!("(dry run — nothing written)");
+                } else {
+                    println!("registered OpenCode plugin:");
+                    println!("  package: {}", r.package);
+                    println!("  config:  {}", r.config.display());
+                    println!("  ocsBin:  {}", r.ocs_bin);
+                }
+            }
+            PluginCmd::UnregisterOpencode { config } => {
+                let removed = plugin::unregister_opencode(config)?;
+                println!(
+                    "{}",
+                    if removed {
+                        "unregistered OpenCode plugin"
+                    } else {
+                        "OpenCode plugin was not registered"
+                    }
+                );
+            }
+            PluginCmd::RegisterRune { dir, target } => {
+                let r = plugin::register_rune(dir, target)?;
+                println!("registered Rune plugin:");
+                println!("  dir:      {}", r.dir.display());
+                println!("  contract: {}", r.contract_min);
+                println!(
+                    "Restart Rune, then run /ocstudio (or launch with --plugin-dir {})",
+                    r.dir.display()
+                );
+            }
+            PluginCmd::UnregisterRune => {
+                let removed = plugin::unregister_rune()?;
+                println!(
+                    "{}",
+                    if removed {
+                        "unregistered Rune plugin"
+                    } else {
+                        "Rune plugin was not registered"
+                    }
+                );
+            }
+            PluginCmd::Doctor => {
+                for f in plugin::doctor() {
+                    println!("{:<5} {}", f.level, f.message);
+                }
+            }
+        },
+        Cmd::PluginHandshake => {
+            println!("{}", serde_json::to_string_pretty(&plugin::handshake())?);
+        }
     }
     Ok(())
+}
+
+fn print_plugin_status(s: &plugin::PluginStatus) {
+    println!("ocs: {}", s.ocs_bin);
+    println!("OpenCode plugin:");
+    println!("  registered: {}", s.opencode.registered);
+    if let Some(pkg) = &s.opencode.package {
+        println!("  package: {pkg}");
+    }
+    if let Some(scope) = &s.opencode.scope {
+        println!("  scope:   {scope}");
+    }
+    if let Some(cfg) = &s.opencode.config {
+        println!("  config:  {cfg}");
+    }
+    for e in &s.opencode.entries {
+        let ours = if e.ours { " (ours)" } else { "" };
+        match &e.options {
+            Some(o) => println!("  entry: {}{} options={}", e.spec, ours, o),
+            None => println!("  entry: {}{}", e.spec, ours),
+        }
+    }
+    println!("Rune plugin:");
+    println!("  registered: {}", s.rune.registered);
+    if let Some(d) = &s.rune.dir {
+        println!(
+            "  dir:      {d} ({})",
+            if s.rune.present { "present" } else { "missing" }
+        );
+    }
+    if let Some(c) = &s.rune.contract_min {
+        println!("  contract: {c}");
+    }
 }
 
 fn print_scan(i: &Inventory) {

@@ -1,5 +1,5 @@
 use crate::inventory::{opencode_config_dir, studio_root, Inventory};
-use crate::profile::{runtime_dir, Profile, Rule};
+use crate::profile::{expand_tilde, runtime_dir, Profile, Rule};
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -209,6 +209,38 @@ pub fn apply(profile: &Profile, inv: &Inventory) -> Result<ApplyReport> {
             .filter(|s| profile.hard_off.contains(&s.name) || !profile.servers.contains(&s.name))
             .count(),
     })
+}
+
+/// Detect opencode-rune binary in PATH or common locations
+pub fn opencode_rune_bin() -> Option<String> {
+    if let Ok(v) = std::env::var("OPENCODE_RUNE_BIN") {
+        if !v.trim().is_empty() {
+            if std::path::Path::new(&v).is_file() {
+                return Some(v);
+            }
+        }
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            let p = dir.join("opencode-rune");
+            if p.is_file() {
+                return Some(p.to_string_lossy().to_string());
+            }
+        }
+    }
+    // Desktop launches and systemd user services often lack ~/.local/bin.
+    for candidate in [
+        "~/.local/bin/opencode-rune",
+        "~/.opencode/bin/opencode-rune",
+        "/usr/local/bin/opencode-rune",
+        "/usr/bin/opencode-rune",
+    ] {
+        let p = expand_tilde(candidate);
+        if p.is_file() {
+            return Some(p.to_string_lossy().to_string());
+        }
+    }
+    None
 }
 
 pub fn opencode_bin() -> String {
@@ -599,6 +631,92 @@ pub fn launch_in_terminal(
         .with_context(|| format!("start {term}"))?;
     Ok(term)
 }
+
+/// Launch a session in opencode-rune (desktop app)
+/// If not running, starts opencode-rune with the session.
+pub fn launch_in_rune(
+    rune_bin: &str,
+    profile: &Profile,
+    inv: &Inventory,
+    args: &[String],
+    cwd: Option<&Path>,
+) -> Result<Option<Child>> {
+    let cfg = write_runtime(profile, inv)?;
+    let dir = cfg.parent().context("runtime dir")?;
+    let session = prepare_launch(profile, cwd, args)?;
+    
+    // Check if opencode-rune is running
+    // Check if opencode-rune is running (may be used for future optimization)
+    let _is_running = Command::new("pgrep")
+        .arg("-x")
+        .arg("opencode-rune")
+        .output()
+        .map(|output| output.status.success())
+        .unwrap_or(false);
+
+    let mut cmd = Command::new(rune_bin);
+    
+    // Set environment variables
+    cmd.env("OPENCODE_CONFIG_DIR", dir)
+        .env_remove("OPENCODE_CONFIG")
+        .env_remove("OPENCODE_CONFIG_CONTENT")
+        .env_remove("OPENCODE_MODEL")
+        .env_remove("OPENCODE_SESSION_ID");
+
+    if let Some(session) = &session {
+        // For rune, we need to open the session via command-line
+        // If rune is running, send it a command; otherwise launch with session
+        cmd.arg("--session").arg(session);
+    }
+
+    cmd.args(args)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+
+    if let Some(cwd) = cwd {
+        cmd.current_dir(cwd);
+    }
+
+    // Always run detached for desktop app
+    Ok(Some(cmd.spawn().context("start opencode-rune")?))
+}
+
+pub enum LaunchTarget {
+    OpenCode,
+    OpenCodeRune,
+}
+
+/// Interactively choose where to launch the session
+/// Returns the chosen target, or OpenCode if rune is not available or user chooses it
+pub fn choose_launch_target() -> Result<LaunchTarget> {
+    if opencode_rune_bin().is_none() {
+        return Ok(LaunchTarget::OpenCode);
+    }
+
+    // Prompt user for choice
+    eprintln!();
+    eprintln!("Where to launch this session?");
+    eprintln!("  1) OpenCode (server in terminal)");
+    eprintln!("  2) OpenCode Rune (desktop app)");
+    eprintln!();
+    eprint!("Select [1-2, default=1]: ");
+
+    use std::io::Read;
+    let mut input = [0; 1];
+    if std::io::stdin().read_exact(&mut input).is_ok() {
+        match std::str::from_utf8(&input)? {
+            "2" => {
+                eprintln!();
+                return Ok(LaunchTarget::OpenCodeRune);
+            }
+            _ => {}
+        }
+    }
+    eprintln!();
+    Ok(LaunchTarget::OpenCode)
+}
+
 
 pub fn launch(
     profile: &Profile,
