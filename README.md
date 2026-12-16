@@ -14,7 +14,7 @@ After the first cleanup pass on this machine: **250 advertised skills (~22.3k to
 
 ```
 ocs        CLI: scan, doctor, profile, budget, apply, launch
-ocstudio   GUI: profile editor, inventory, budget meter, one-click launch
+ocstudio   GUI: profile editor, inventory, budget meter, project/session launcher
 ```
 
 ## What it does
@@ -33,6 +33,9 @@ ocstudio   GUI: profile editor, inventory, budget meter, one-click launch
   them per profile; export managed servers to the global config on demand.
 - **Profiles** are plain JSON: a set of skill IDs, a set of MCP servers, a model
   and a context window. Everything not listed is denied.
+- **Session-aware launcher** browses OpenCode projects and sessions through the
+  shared service. Resume unchanged, apply a profile overlay, create or fork a
+  session, or opt into strict terminal isolation for a new session.
 - **Two ways to apply**:
   - *Soft* — writes `~/.config/opencode/agents/ocstudio-<name>.md` with
     `permissions` rules. Switch with Tab / `/agent` in a running TUI. No restart,

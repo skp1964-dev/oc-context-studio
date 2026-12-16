@@ -4,10 +4,12 @@
 //! and the plugin surfaces). Callers own the presentation: this module
 //! returns data and errors, never printed text.
 
-use crate::{apply, models, profile, Inventory, Profile, Server};
+use crate::{apply, models, profile, workspace, Inventory, Profile, Server};
 use anyhow::{bail, Context, Result};
+use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Parse a single `KEY=VALUE` pair. The key is trimmed; the value is
 /// returned verbatim — callers decide whether to trim it (the GUI does).
@@ -147,6 +149,316 @@ pub fn remember_profile_model(p: &Profile) -> Option<Vec<String>> {
 
 /// Effective launch directory: an explicit override wins over the
 /// profile's persisted `launch_cwd`.
+/// Apply a profile's permissions to a live session without replacing foreign rules.
+pub fn apply_profile_to_session(
+    session_id: &str,
+    selected_profile: &Profile,
+    inv: &Inventory,
+) -> Result<workspace::SessionRef> {
+    let current = workspace::get_session(session_id)?;
+    let previous = ocstudio_marker(&current.metadata)?;
+    let marked_rules = previous
+        .as_ref()
+        .map(|marker| marker.rules.as_slice())
+        .unwrap_or_default();
+    let base = remove_marked_rules(&current.permissions, marked_rules);
+    let known_servers: Vec<String> = inv
+        .servers
+        .iter()
+        .map(|server| server.name.clone())
+        .collect();
+    let overlay = selected_profile.overlay_rules(&known_servers);
+    validate_overlay(&overlay)?;
+
+    let mut permissions = base;
+    permissions.extend(overlay.iter().cloned());
+    if current.permissions == permissions
+        && previous.as_ref().is_some_and(|marker| {
+            marker.profile == selected_profile.name && marker.rules == overlay
+        })
+    {
+        return Ok(current);
+    }
+
+    let mut metadata = metadata_object(current.metadata.clone())?;
+    metadata.insert(
+        "ocstudio".into(),
+        profile_marker_value(selected_profile, &overlay)?,
+    );
+    workspace::patch_session(
+        session_id,
+        Some(&permissions),
+        Some(Value::Object(metadata)),
+    )?;
+
+    let updated = workspace::get_session(session_id)?;
+    anyhow::ensure!(
+        updated.permissions == permissions,
+        "OpenCode did not persist the requested session permissions"
+    );
+    let marker = ocstudio_marker(&updated.metadata)?;
+    anyhow::ensure!(
+        marker.is_some_and(
+            |marker| marker.profile == selected_profile.name && marker.rules == overlay
+        ),
+        "OpenCode did not persist the OC Context Studio session marker"
+    );
+    Ok(updated)
+}
+
+/// Remove only the rules owned by OC Context Studio and keep foreign metadata.
+pub fn clear_profile_from_session(session_id: &str) -> Result<workspace::SessionRef> {
+    let current = workspace::get_session(session_id)?;
+    let Some(marker) = ocstudio_marker(&current.metadata)? else {
+        return Ok(current);
+    };
+    let permissions = remove_marked_rules(&current.permissions, &marker.rules);
+    let mut metadata = metadata_object(current.metadata.clone())?;
+    metadata.remove("ocstudio");
+    workspace::patch_session(
+        session_id,
+        Some(&permissions),
+        Some(Value::Object(metadata)),
+    )?;
+
+    let updated = workspace::get_session(session_id)?;
+    anyhow::ensure!(
+        updated.permissions == permissions,
+        "OpenCode did not restore the session's previous permissions"
+    );
+    anyhow::ensure!(
+        ocstudio_marker(&updated.metadata)?.is_none(),
+        "OpenCode did not clear the OC Context Studio session marker"
+    );
+    Ok(updated)
+}
+
+#[derive(Debug)]
+struct ProfileMarker {
+    profile: String,
+    rules: Vec<crate::Rule>,
+}
+
+fn profile_marker_value(profile: &Profile, rules: &[crate::Rule]) -> Result<Value> {
+    Ok(json!({
+        "profile": profile.name,
+        "applied_at": SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .context("read system clock")?
+            .as_millis(),
+        "rules": rules,
+    }))
+}
+fn ocstudio_marker(metadata: &Value) -> Result<Option<ProfileMarker>> {
+    let Some(marker) = metadata.get("ocstudio") else {
+        return Ok(None);
+    };
+    let object = marker
+        .as_object()
+        .context("session metadata.ocstudio marker is not an object")?;
+    let profile = object
+        .get("profile")
+        .and_then(Value::as_str)
+        .context("session metadata.ocstudio.profile is missing or invalid")?
+        .to_string();
+    let rules = object
+        .get("rules")
+        .cloned()
+        .context("session metadata.ocstudio.rules is missing")
+        .and_then(|value| serde_json::from_value(value).context("parse OC Context Studio rules"))?;
+    Ok(Some(ProfileMarker { profile, rules }))
+}
+
+fn metadata_object(metadata: Value) -> Result<Map<String, Value>> {
+    match metadata {
+        Value::Object(object) => Ok(object),
+        Value::Null => Ok(Map::new()),
+        _ => bail!("session metadata is not an object; refusing to overwrite it"),
+    }
+}
+
+fn remove_marked_rules(existing: &[crate::Rule], marked: &[crate::Rule]) -> Vec<crate::Rule> {
+    let mut to_remove = marked.to_vec();
+    let mut kept = Vec::with_capacity(existing.len());
+    for rule in existing {
+        if let Some(index) = to_remove.iter().position(|candidate| candidate == rule) {
+            to_remove.remove(index);
+        } else {
+            kept.push(rule.clone());
+        }
+    }
+    kept
+}
+
+fn validate_overlay(rules: &[crate::Rule]) -> Result<()> {
+    if rules
+        .iter()
+        .any(|rule| !matches!(rule.effect.as_str(), "allow" | "deny" | "ask"))
+    {
+        bail!("profile overlay contains an unsupported permission effect");
+    }
+    Ok(())
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaunchMode {
+    Resume,
+    New,
+    Fork,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfileMode {
+    None,
+    Overlay,
+    Strict,
+}
+
+pub struct LaunchPlan<'a> {
+    pub target: apply::LaunchTarget,
+    pub project: &'a workspace::ProjectRef,
+    pub session: Option<&'a workspace::SessionRef>,
+    pub directory: PathBuf,
+    pub profile: Option<&'a Profile>,
+    pub profile_mode: ProfileMode,
+    pub mode: LaunchMode,
+    pub args: &'a [String],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchOutcome {
+    OpenedSession(String),
+    CreatedSession(String),
+    StrictLaunched(String),
+}
+
+/// Resolve, prepare and open a project/session launch from the shared CLI and GUI flow.
+pub fn execute_launch(plan: &LaunchPlan<'_>, inv: &Inventory) -> Result<LaunchOutcome> {
+    anyhow::ensure!(
+        plan.directory.is_dir(),
+        "project/session directory does not exist: {}",
+        plan.directory.display()
+    );
+    match plan.profile_mode {
+        ProfileMode::None => anyhow::ensure!(plan.profile.is_none(), "select a profile mode"),
+        ProfileMode::Overlay => {
+            anyhow::ensure!(plan.profile.is_some(), "overlay mode needs a profile")
+        }
+        ProfileMode::Strict => {
+            anyhow::ensure!(plan.profile.is_some(), "strict mode needs a profile");
+            anyhow::ensure!(
+                plan.mode == LaunchMode::New && plan.session.is_none(),
+                "strict mode is only supported when creating a new session"
+            );
+            anyhow::ensure!(
+                plan.target == apply::LaunchTarget::OpenCode,
+                "strict mode is available only in a terminal"
+            );
+            let profile = plan.profile.context("strict mode needs a profile")?;
+            let terminal =
+                apply::launch_in_terminal(profile, inv, plan.args, Some(&plan.directory))?;
+            return Ok(LaunchOutcome::StrictLaunched(terminal));
+        }
+    }
+
+    let (session_id, created) = match plan.mode {
+        LaunchMode::Resume => {
+            let session = plan.session.context("resume requires a session")?;
+            anyhow::ensure!(
+                session.project_id == plan.project.id,
+                "selected session does not belong to the selected project"
+            );
+            if plan.profile_mode == ProfileMode::Overlay {
+                apply_profile_to_session(
+                    &session.id,
+                    plan.profile.context("overlay mode needs a profile")?,
+                    inv,
+                )?;
+            }
+            (session.id.clone(), false)
+        }
+        LaunchMode::New => {
+            anyhow::ensure!(
+                plan.session.is_none(),
+                "new session cannot have a parent session"
+            );
+            let profile = plan.profile;
+            let mut permissions = Vec::new();
+            let mut metadata = Value::Object(Map::new());
+            let mut agent = None;
+            let mut model = None;
+            let title;
+            if let Some(profile) = profile {
+                apply::write_agent(profile, inv)?;
+                agent = Some(profile.agent_id());
+                model = profile.model.as_deref();
+                if plan.profile_mode == ProfileMode::Overlay {
+                    title = format!("{} (profile)", profile.name);
+                    let known_servers: Vec<String> = inv
+                        .servers
+                        .iter()
+                        .map(|server| server.name.clone())
+                        .collect();
+                    permissions = profile.overlay_rules(&known_servers);
+                    validate_overlay(&permissions)?;
+                    metadata = json!({
+                        "ocstudio": profile_marker_value(profile, &permissions)?,
+                    });
+                } else {
+                    title = format!("{} (strict)", profile.name);
+                }
+            } else {
+                title = "New session".to_string();
+            }
+            let session = workspace::create_session(
+                &plan.directory,
+                agent.as_deref(),
+                model,
+                &permissions,
+                metadata,
+                Some(&title),
+            )?;
+            (session.id, true)
+        }
+        LaunchMode::Fork => {
+            let parent = plan.session.context("fork requires a parent session")?;
+            anyhow::ensure!(
+                parent.project_id == plan.project.id,
+                "selected session does not belong to the selected project"
+            );
+            let fork = workspace::fork_session(&parent.id)?;
+            if plan.profile_mode == ProfileMode::Overlay {
+                apply_profile_to_session(
+                    &fork.id,
+                    plan.profile.context("overlay mode needs a profile")?,
+                    inv,
+                )?;
+            }
+            (fork.id, true)
+        }
+    };
+
+    if plan.profile_mode == ProfileMode::Strict {
+        let profile = plan.profile.context("strict mode needs a profile")?;
+        let mut args = vec!["--session".to_string(), session_id.clone()];
+        args.extend_from_slice(plan.args);
+        apply::launch_in_terminal(profile, inv, &args, Some(&plan.directory))?;
+    } else {
+        match plan.target {
+            apply::LaunchTarget::OpenCode => {
+                apply::launch_session_in_terminal(&session_id, &plan.directory, plan.args)?;
+            }
+            apply::LaunchTarget::OpenCodeRune => {
+                apply::open_session_in_rune(&session_id)?;
+            }
+        }
+    }
+
+    Ok(if created {
+        LaunchOutcome::CreatedSession(session_id)
+    } else {
+        LaunchOutcome::OpenedSession(session_id)
+    })
+}
 pub fn effective_launch_cwd(p: &Profile, directory: Option<&str>) -> Result<Option<PathBuf>> {
     match directory {
         Some(d) => Ok(Some(apply::resolve_dir(d)?)),
@@ -199,6 +511,41 @@ mod tests {
         }
     }
 
+    #[test]
+    fn overlay_subtraction_preserves_foreign_duplicate_rules() {
+        let studio_rule = crate::Rule::new("skill", "*", "deny");
+        let foreign_rule = crate::Rule::new("tool_a", "*", "ask");
+        let existing = vec![
+            foreign_rule.clone(),
+            studio_rule.clone(),
+            studio_rule.clone(),
+            foreign_rule.clone(),
+        ];
+        let remaining = remove_marked_rules(&existing, std::slice::from_ref(&studio_rule));
+        assert_eq!(
+            remaining,
+            vec![foreign_rule.clone(), studio_rule, foreign_rule]
+        );
+    }
+
+    #[test]
+    fn profile_marker_and_metadata_preserve_foreign_values() {
+        let metadata = json!({
+            "other-client": { "keep": true },
+            "ocstudio": {
+                "profile": "lean",
+                "rules": [{ "action": "skill", "resource": "*", "effect": "deny" }]
+            }
+        });
+        let marker = ocstudio_marker(&metadata).unwrap().unwrap();
+        assert_eq!(marker.profile, "lean");
+        assert_eq!(marker.rules, vec![crate::Rule::new("skill", "*", "deny")]);
+
+        let mut object = metadata_object(metadata).unwrap();
+        object.remove("ocstudio");
+        assert_eq!(object["other-client"]["keep"], true);
+        assert!(metadata_object(Value::String("foreign".into())).is_err());
+    }
     #[test]
     fn kv_pair_trims_key_and_keeps_value_verbatim() {
         assert_eq!(
@@ -342,5 +689,29 @@ mod tests {
         // A persisted absolute directory is resolved.
         p.launch_cwd = Some(here_str);
         assert_eq!(effective_launch_cwd(&p, None).unwrap(), Some(here));
+    }
+
+    #[test]
+    fn strict_launch_rejects_rune_before_starting_any_process() {
+        let inventory = inv(Vec::new(), Vec::new());
+        let profile = Profile::new("strict");
+        let project = workspace::ProjectRef {
+            id: "project".into(),
+            canonical: PathBuf::from("/tmp"),
+            ..workspace::ProjectRef::default()
+        };
+        let args = Vec::new();
+        let plan = LaunchPlan {
+            target: apply::LaunchTarget::OpenCodeRune,
+            project: &project,
+            session: None,
+            directory: PathBuf::from("/tmp"),
+            profile: Some(&profile),
+            profile_mode: ProfileMode::Strict,
+            mode: LaunchMode::New,
+            args: &args,
+        };
+        let error = execute_launch(&plan, &inventory).unwrap_err();
+        assert!(error.to_string().contains("only in a terminal"));
     }
 }

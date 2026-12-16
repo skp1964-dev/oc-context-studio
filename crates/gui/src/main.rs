@@ -12,6 +12,8 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
+mod launcher;
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
@@ -104,7 +106,6 @@ impl OnboardState {
 enum Action {
     Save,
     Apply,
-    Launch,
     New,
     Clone,
     Delete,
@@ -156,6 +157,9 @@ struct App {
     folder_picking: bool,
     launch_target: apply::LaunchTarget,
     rune_available: bool,
+    launcher: launcher::LauncherState,
+    launch_rx: Option<Receiver<Result<String, String>>>,
+    launching: bool,
 }
 
 impl App {
@@ -192,9 +196,12 @@ impl App {
             onboard_rx: None,
             folder_rx: None,
             folder_picking: false,
-        
+
             launch_target: apply::LaunchTarget::OpenCode,
             rune_available: apply::opencode_rune_bin().is_some(),
+            launcher: launcher::LauncherState::default(),
+            launch_rx: None,
+            launching: false,
         };
         app.reload_profiles();
         if app.profiles.is_empty() {
@@ -874,7 +881,7 @@ impl App {
                 }
                 Ok("Deleted profile".into())
             }
-            Action::Save | Action::Apply | Action::Launch => {
+            Action::Save | Action::Apply => {
                 let Some(mut p) = self.cur().cloned() else {
                     anyhow::bail!("no profile selected")
                 };
@@ -901,36 +908,14 @@ impl App {
                 if let Some(r) = ops::remember_profile_model(&p) {
                     self.recent_models = r;
                 }
-                match action {
-                    Action::Launch => {
-                        let cwd = ops::effective_launch_cwd(&p, None)?;
-                        match self.launch_target {
-                            apply::LaunchTarget::OpenCode => {
-                                let term = apply::launch_in_terminal(&p, &self.inv, &[], cwd.as_deref())?;
-                                Ok(format!(
-                                    "Launched {} in {term} with a private server",
-                                    p.name
-                                ))
-                            }
-                            apply::LaunchTarget::OpenCodeRune => {
-                                if let Some(rune_bin) = apply::opencode_rune_bin() {
-                                    apply::launch_in_rune(&rune_bin, &p, &self.inv, &[], cwd.as_deref())?;
-                                    Ok(format!(
-                                        "Launched {} in OpenCode Rune",
-                                        p.name
-                                    ))
-                                } else {
-                                    Err(anyhow::anyhow!("OpenCode Rune not found. Please install it or select OpenCode instead."))
-                                }
-                            }
-                        }
-                    }
-                    Action::Apply => Ok(format!(
+                if matches!(action, Action::Apply) {
+                    Ok(format!(
                         "Applied: agent {} + runtime {}",
                         report.agent_file.display(),
                         report.runtime_dir.display()
-                    )),
-                    _ => Ok(format!("Saved {}", p.name)),
+                    ))
+                } else {
+                    Ok(format!("Saved {}", p.name))
                 }
             }
             Action::Revert => {
@@ -947,6 +932,130 @@ impl App {
         }
     }
 
+    fn start_launch(&mut self, mut request: launcher::LaunchRequest) {
+        if self.launching {
+            return;
+        }
+
+        let selected_profile = match request.profile_name.as_deref() {
+            Some(name) => {
+                let Some(index) = self
+                    .profiles
+                    .iter()
+                    .position(|profile| profile.name == name)
+                else {
+                    self.status = format!("Error: profile '{name}' no longer exists");
+                    return;
+                };
+                let mut selected = self.profiles[index].clone();
+                if self.current == Some(index) {
+                    let old_name = selected.name.clone();
+                    selected.name = self.name_draft.trim().to_string();
+                    if let Err(error) = selected.validate() {
+                        self.status = format!("Error: {error:#}");
+                        return;
+                    }
+                    if selected.name != old_name
+                        && self
+                            .profiles
+                            .iter()
+                            .any(|profile| profile.name == selected.name)
+                    {
+                        self.status =
+                            format!("Error: a profile named '{}' already exists", selected.name);
+                        return;
+                    }
+                    if let Err(error) = profile::save(&selected) {
+                        self.status = format!("Error: save profile: {error:#}");
+                        return;
+                    }
+                    if selected.name != old_name {
+                        let _ = profile::delete(&old_name);
+                        let _ = apply::remove_agent(&Profile {
+                            name: old_name,
+                            ..selected.clone()
+                        });
+                    }
+                    self.profiles[index] = selected.clone();
+                    self.name_draft = selected.name.clone();
+                    self.dirty = false;
+                    if let Some(recent) = ops::remember_profile_model(&selected) {
+                        self.recent_models = recent;
+                    }
+                }
+                request.profile_name = Some(selected.name.clone());
+                Some(selected)
+            }
+            None => None,
+        };
+
+        let inventory = self.inv.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.launch_rx = Some(rx);
+        self.launching = true;
+        self.status = "Preparing launch…".to_string();
+        std::thread::spawn(move || {
+            let result = (|| -> Result<String> {
+                let directory = request
+                    .session
+                    .as_ref()
+                    .map(|session| session.directory.clone())
+                    .unwrap_or_else(|| request.project.canonical.clone());
+                let args: Vec<String> = Vec::new();
+                let plan = ops::LaunchPlan {
+                    target: request.target,
+                    project: &request.project,
+                    session: request.session.as_ref(),
+                    directory,
+                    profile: selected_profile.as_ref(),
+                    profile_mode: request.profile_mode,
+                    mode: request.mode,
+                    args: &args,
+                };
+                let outcome = ops::execute_launch(&plan, &inventory)?;
+                Ok(match outcome {
+                    ops::LaunchOutcome::OpenedSession(id) => format!("Opened session {id}"),
+                    ops::LaunchOutcome::CreatedSession(id) => {
+                        let action = if request.mode == ops::LaunchMode::Fork {
+                            "Forked session"
+                        } else {
+                            "Created session"
+                        };
+                        format!("{action} {id}")
+                    }
+                    ops::LaunchOutcome::StrictLaunched(terminal) => {
+                        format!("Started strict isolated session in {terminal}")
+                    }
+                })
+            })()
+            .map_err(|error| format!("{error:#}"));
+            let _ = tx.send(result);
+        });
+    }
+
+    fn drain_launch(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.launch_rx.take() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(message)) => {
+                self.launching = false;
+                self.status = message;
+            }
+            Ok(Err(error)) => {
+                self.launching = false;
+                self.status = format!("Launch failed: {error}");
+            }
+            Err(TryRecvError::Empty) => {
+                self.launch_rx = Some(rx);
+                ctx.request_repaint_after(Duration::from_millis(150));
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.launching = false;
+                self.status = "Launch failed: worker stopped unexpectedly".to_string();
+            }
+        }
+    }
     fn budget_bar(&self, ui: &mut egui::Ui) {
         let Some(p) = self.cur() else { return };
         let b = p.budget(&self.inv);
@@ -998,11 +1107,14 @@ impl eframe::App for App {
         self.drain_test(ctx);
         self.drain_onboard(ctx);
         self.drain_folder(ctx);
+        self.launcher.drain(ctx);
+        self.drain_launch(ctx);
         let mut action: Option<Action> = None;
         let mut measure_req: Option<bool> = None;
         let mut test_req: Option<String> = None;
         let mut export_req: Option<String> = None;
         let mut pick_folder = false;
+        let mut open_launcher = false;
 
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             let mut picked: Option<usize> = None;
@@ -1111,54 +1223,23 @@ impl eframe::App for App {
                     action = Some(Action::Revert);
                 }
                 ui.separator();
-                ui.label("Launch target:")
-                    .on_hover_text("Choose where to launch this profile");
-                ui.horizontal(|ui| {
-                    let opencode_text = if self.launch_target == apply::LaunchTarget::OpenCode {
-                        "OpenCode (server in terminal)"
-                    } else {
-                        "OpenCode (server in terminal)"
-                    };
-                    
-                    if ui
-                        .radio(self.launch_target == apply::LaunchTarget::OpenCode, opencode_text)
-                        .on_hover_text("Launch in OpenCode with a private isolated server in your terminal")
-                        .clicked()
-                    {
-                        self.launch_target = apply::LaunchTarget::OpenCode;
-                    }
-                    
-                    let rune_response = ui.radio(
-                        self.launch_target == apply::LaunchTarget::OpenCodeRune,
-                        "OpenCode Rune (desktop app)"
-                    );
-                    
-                    let rune_response = if self.rune_available {
-                        rune_response.on_hover_text("Launch in OpenCode Rune, the desktop GUI application")
-                    } else {
-                        rune_response.on_hover_text("OpenCode Rune not installed. Install it to use this option.")
-                    };
-                    
-                    if rune_response.clicked() && self.rune_available {
-                        self.launch_target = apply::LaunchTarget::OpenCodeRune;
-                    }
-                });
-
-                
                 if ui
-                    .button("Launch")
+                    .add_enabled(
+                        !self.launching,
+                        egui::Button::new(if self.launching { "Launching…" } else { "Launch…" }),
+                    )
                     .on_hover_text(
-                        "Save, regenerate the runtime config and open OpenCode in a terminal \
-                         emulator (private server) in the profile's launch directory.",
+                        "Browse OpenCode projects and sessions, then resume, fork, create, or apply a profile.",
                     )
                     .clicked()
                 {
-                    action = Some(Action::Launch);
+                    open_launcher = true;
                 }
                 let dir_hint = match self.cur().and_then(|p| p.launch_cwd.as_deref()) {
-                    Some(dir) => format!("Launch directory: {dir}. Click to change it."),
-                    None => "No launch directory set; the terminal opens in its own directory. \
-                             Click to choose one."
+                    Some(dir) => format!(
+                        "Profile-first launch directory: {dir}. The Launch… dialog uses its selected project/session. Click to change this path."
+                    ),
+                    None => "No profile-first launch directory set. The Launch… dialog uses its selected project/session. Click to choose a profile-first path."
                         .to_string(),
                 };
                 ui.add_enabled_ui(!self.folder_picking, |ui| {
@@ -1997,6 +2078,16 @@ impl eframe::App for App {
         }
         if let Some(a) = action {
             self.run(a);
+        }
+        if open_launcher {
+            self.launcher.open(self.launch_target);
+        }
+        if let Some(request) =
+            self.launcher
+                .show(ctx, &self.profiles, &self.inv, self.rune_available)
+        {
+            self.launch_target = request.target;
+            self.start_launch(request);
         }
     }
 }

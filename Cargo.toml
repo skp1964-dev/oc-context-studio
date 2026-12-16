@@ -16,6 +16,7 @@ serde_yaml = "0.9"
 json5 = "0.4"
 walkdir = "2"
 dirs = "6"
+regex = "1.10"
 
 [profile.release]
 lto = "thin"

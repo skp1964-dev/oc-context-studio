@@ -30,8 +30,8 @@ struct AgentMeta<'a> {
     permissions: &'a [Rule],
 }
 
-pub fn agent_markdown(profile: &Profile) -> Result<String> {
-    let rules = profile.rules();
+pub fn agent_markdown(profile: &Profile, inv: &Inventory) -> Result<String> {
+    let rules = profile.rules(inv);
     let meta = AgentMeta {
         name: &profile.agent_id(),
         description: if profile.description.is_empty() {
@@ -47,11 +47,11 @@ pub fn agent_markdown(profile: &Profile) -> Result<String> {
     Ok(format!("---\n{yaml}---\n"))
 }
 
-pub fn write_agent(profile: &Profile) -> Result<PathBuf> {
+pub fn write_agent(profile: &Profile, inv: &Inventory) -> Result<PathBuf> {
     let dir = opencode_config_dir().join("agents");
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{}.md", profile.agent_id()));
-    fs::write(&path, agent_markdown(profile)?)?;
+    fs::write(&path, agent_markdown(profile, inv)?)?;
     Ok(path)
 }
 
@@ -124,7 +124,7 @@ fn runtime_config(profile: &Profile, inv: &Inventory) -> serde_json::Value {
     }
 
     let rules: Vec<serde_json::Value> = profile
-        .rules()
+        .rules(inv)
         .into_iter()
         .map(|r| json!({"action": r.action, "resource": r.resource, "effect": r.effect}))
         .collect();
@@ -189,13 +189,13 @@ pub fn write_runtime(profile: &Profile, inv: &Inventory) -> Result<PathBuf> {
     fs::write(
         dir.join("agents")
             .join(format!("{}.md", profile.agent_id())),
-        agent_markdown(profile)?,
+        agent_markdown(profile, inv)?,
     )?;
     Ok(cfg_path)
 }
 
 pub fn apply(profile: &Profile, inv: &Inventory) -> Result<ApplyReport> {
-    let agent_file = write_agent(profile)?;
+    let agent_file = write_agent(profile, inv)?;
     let runtime_config = write_runtime(profile, inv)?;
     Ok(ApplyReport {
         agent_file,
@@ -214,10 +214,8 @@ pub fn apply(profile: &Profile, inv: &Inventory) -> Result<ApplyReport> {
 /// Detect opencode-rune binary in PATH or common locations
 pub fn opencode_rune_bin() -> Option<String> {
     if let Ok(v) = std::env::var("OPENCODE_RUNE_BIN") {
-        if !v.trim().is_empty() {
-            if std::path::Path::new(&v).is_file() {
-                return Some(v);
-            }
+        if !v.trim().is_empty() && std::path::Path::new(&v).is_file() {
+            return Some(v);
         }
     }
     if let Some(path) = std::env::var_os("PATH") {
@@ -486,10 +484,14 @@ fn remember_model_preference(model: &str) -> Result<()> {
 /// Create a session that already carries the profile's agent and model. The TUI
 /// opens it with `--session`, so its startup model picker cannot replace them
 /// with its last-used selection.
-fn create_profile_session(profile: &Profile, cwd: Option<&Path>) -> Result<String> {
+fn create_profile_session(
+    profile: &Profile,
+    inv: &Inventory,
+    cwd: Option<&Path>,
+) -> Result<String> {
     let model = profile.model.as_deref().context("profile has no model")?;
     let (provider, id, variant) = model_ref(model).context("invalid model")?;
-    write_agent(profile)?;
+    write_agent(profile, inv)?;
     let directory = match cwd {
         Some(path) => path.to_path_buf(),
         None => std::env::current_dir().context("current directory")?,
@@ -540,6 +542,7 @@ fn create_profile_session(profile: &Profile, cwd: Option<&Path>) -> Result<Strin
 
 fn prepare_launch(
     profile: &Profile,
+    inv: &Inventory,
     cwd: Option<&Path>,
     args: &[String],
 ) -> Result<Option<String>> {
@@ -560,7 +563,7 @@ fn prepare_launch(
     if args.iter().any(|a| matches!(a.as_str(), "--prompt" | "-p")) {
         return Ok(None);
     }
-    match create_profile_session(profile, cwd) {
+    match create_profile_session(profile, inv, cwd) {
         Ok(id) => Ok(Some(id)),
         Err(e) => {
             eprintln!("warning: could not pre-create a profile session: {e:#}");
@@ -615,7 +618,7 @@ pub fn launch_in_terminal(
     let cfg = write_runtime(profile, inv)?;
     let runtime = cfg.parent().context("runtime dir")?;
     let opencode = opencode_bin();
-    let session = prepare_launch(profile, cwd, args)?;
+    let session = prepare_launch(profile, inv, cwd, args)?;
     let script = launch_script(cwd, runtime, &opencode, args, session.as_deref());
 
     let term = detect_terminal().context(
@@ -632,8 +635,79 @@ pub fn launch_in_terminal(
     Ok(term)
 }
 
-/// Launch a session in opencode-rune (desktop app)
-/// If not running, starts opencode-rune with the session.
+/// Detect the Rune scheme by checking xdg-mime for opencode-rune handler.
+/// Returns "opencode-rune" if registered, otherwise "opencode".
+pub fn rune_scheme() -> String {
+    let output = Command::new("xdg-mime")
+        .args(["query", "default", "x-scheme-handler/opencode-rune"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output();
+    match output {
+        Ok(out) if out.status.success() => {
+            let handler = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !handler.is_empty() {
+                return "opencode-rune".to_string();
+            }
+            "opencode".to_string()
+        }
+        _ => "opencode".to_string(),
+    }
+}
+
+/// Validate the session ID format accepted by Rune deep links.
+pub fn validate_session_id(id: &str) -> bool {
+    id.strip_prefix("ses").is_some_and(|suffix| {
+        !suffix.is_empty()
+            && suffix
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    })
+}
+
+/// Build a Rune deep link URL to open an existing session.
+pub fn rune_session_url(scheme: &str, session_id: &str) -> Result<String> {
+    if !matches!(scheme, "opencode-rune" | "opencode") {
+        bail!("unsupported Rune URL scheme: {scheme}");
+    }
+    if !validate_session_id(session_id) {
+        bail!("invalid session id format: {session_id}");
+    }
+    Ok(format!("{scheme}://session/{session_id}"))
+}
+
+/// Remove session selectors from Rune CLI arguments and return the selected session ID.
+fn split_rune_session_args(args: &[String]) -> (Vec<String>, Option<String>) {
+    let mut forwarded = Vec::with_capacity(args.len());
+    let mut session = None;
+    let mut index = 0;
+
+    while index < args.len() {
+        match args[index].as_str() {
+            "--session" | "-s" => {
+                if let Some(value) = args.get(index + 1) {
+                    session = Some(value.clone());
+                    index += 2;
+                } else {
+                    forwarded.push(args[index].clone());
+                    index += 1;
+                }
+            }
+            value if value.starts_with("--session=") => {
+                session = value.strip_prefix("--session=").map(str::to_string);
+                index += 1;
+            }
+            _ => {
+                forwarded.push(args[index].clone());
+                index += 1;
+            }
+        }
+    }
+
+    (forwarded, session)
+}
+
+/// Launch Rune and open a prepared session through its registered deep link.
 pub fn launch_in_rune(
     rune_bin: &str,
     profile: &Profile,
@@ -641,45 +715,48 @@ pub fn launch_in_rune(
     args: &[String],
     cwd: Option<&Path>,
 ) -> Result<Option<Child>> {
+    let (rune_args, requested_session) = split_rune_session_args(args);
+    let session = match requested_session {
+        Some(id) => Some(id),
+        None => prepare_launch(profile, inv, cwd, args)?,
+    };
+    let session_url = session
+        .as_deref()
+        .map(|id| rune_session_url(&rune_scheme(), id))
+        .transpose()?;
     let cfg = write_runtime(profile, inv)?;
     let dir = cfg.parent().context("runtime dir")?;
-    let session = prepare_launch(profile, cwd, args)?;
-    
-    // Check if opencode-rune is running
-    // Check if opencode-rune is running (may be used for future optimization)
-    let _is_running = Command::new("pgrep")
-        .arg("-x")
-        .arg("opencode-rune")
-        .output()
-        .map(|output| output.status.success())
-        .unwrap_or(false);
 
     let mut cmd = Command::new(rune_bin);
-    
-    // Set environment variables
     cmd.env("OPENCODE_CONFIG_DIR", dir)
         .env_remove("OPENCODE_CONFIG")
         .env_remove("OPENCODE_CONFIG_CONTENT")
         .env_remove("OPENCODE_MODEL")
-        .env_remove("OPENCODE_SESSION_ID");
-
-    if let Some(session) = &session {
-        // For rune, we need to open the session via command-line
-        // If rune is running, send it a command; otherwise launch with session
-        cmd.arg("--session").arg(session);
-    }
-
-    cmd.args(args)
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit());
+        .env_remove("OPENCODE_SESSION_ID")
+        .args(&rune_args);
 
     if let Some(cwd) = cwd {
         cmd.current_dir(cwd);
     }
 
-    // Always run detached for desktop app
-    Ok(Some(cmd.spawn().context("start opencode-rune")?))
+    let child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("start opencode-rune")?;
+
+    if let Some(url) = session_url {
+        Command::new("xdg-open")
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("open Rune session deep link")?;
+    }
+
+    Ok(Some(child))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -705,19 +782,13 @@ pub fn choose_launch_target() -> Result<LaunchTarget> {
 
     use std::io::Read;
     let mut input = [0; 1];
-    if std::io::stdin().read_exact(&mut input).is_ok() {
-        match std::str::from_utf8(&input)? {
-            "2" => {
-                eprintln!();
-                return Ok(LaunchTarget::OpenCodeRune);
-            }
-            _ => {}
-        }
+    if std::io::stdin().read_exact(&mut input).is_ok() && std::str::from_utf8(&input)? == "2" {
+        eprintln!();
+        return Ok(LaunchTarget::OpenCodeRune);
     }
     eprintln!();
     Ok(LaunchTarget::OpenCode)
 }
-
 
 pub fn launch(
     profile: &Profile,
@@ -728,7 +799,7 @@ pub fn launch(
 ) -> Result<Option<Child>> {
     let cfg = write_runtime(profile, inv)?;
     let dir = cfg.parent().context("runtime dir")?;
-    let session = prepare_launch(profile, cwd, args)?;
+    let session = prepare_launch(profile, inv, cwd, args)?;
     let mut cmd = Command::new(opencode_bin());
     cmd.env("OPENCODE_CONFIG_DIR", dir)
         .env_remove("OPENCODE_CONFIG")
@@ -755,6 +826,90 @@ pub fn launch(
     }
 }
 
+/// Open an existing session in a terminal using the user's normal OpenCode config.
+pub fn open_session_in_terminal(session_id: &str, cwd: &Path, args: &[String]) -> Result<()> {
+    if !validate_session_id(session_id) {
+        bail!("invalid session id format: {session_id}");
+    }
+    anyhow::ensure!(
+        cwd.is_dir(),
+        "session directory does not exist: {}",
+        cwd.display()
+    );
+
+    let status = Command::new(opencode_bin())
+        .arg("--session")
+        .arg(session_id)
+        .args(args)
+        .env_remove("OPENCODE_MODEL")
+        .env_remove("OPENCODE_CONFIG")
+        .env_remove("OPENCODE_CONFIG_CONTENT")
+        .env_remove("OPENCODE_CONFIG_DIR")
+        .env_remove("OPENCODE_SESSION_ID")
+        .current_dir(cwd)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()
+        .context("start OpenCode session")?;
+    anyhow::ensure!(status.success(), "OpenCode exited with {status}");
+    Ok(())
+}
+
+fn session_launch_script(cwd: &Path, opencode: &str, session_id: &str, args: &[String]) -> String {
+    let mut script = String::from(
+        "unset OPENCODE_MODEL OPENCODE_CONFIG OPENCODE_CONFIG_CONTENT OPENCODE_CONFIG_DIR OPENCODE_SESSION_ID; ",
+    );
+    script.push_str(&format!(
+        "cd {} && ",
+        shell_quote(&cwd.display().to_string())
+    ));
+    script.push_str(&format!(
+        "exec {} --session {}",
+        shell_quote(opencode),
+        shell_quote(session_id)
+    ));
+    for arg in args {
+        script.push(' ');
+        script.push_str(&shell_quote(arg));
+    }
+    script
+}
+
+/// Open an existing session in a new terminal using the normal shared service.
+pub fn launch_session_in_terminal(session_id: &str, cwd: &Path, args: &[String]) -> Result<String> {
+    if !validate_session_id(session_id) {
+        bail!("invalid session id format: {session_id}");
+    }
+    anyhow::ensure!(
+        cwd.is_dir(),
+        "session directory does not exist: {}",
+        cwd.display()
+    );
+
+    let terminal = detect_terminal().context("no supported terminal found")?;
+    let script = session_launch_script(cwd, &opencode_bin(), session_id, args);
+    Command::new(&terminal)
+        .args(terminal_argv(&terminal, &script))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("start {terminal}"))?;
+    Ok(terminal)
+}
+/// Open an existing session through Rune's registered deep-link handler.
+pub fn open_session_in_rune(session_id: &str) -> Result<()> {
+    let url = rune_session_url(&rune_scheme(), session_id)?;
+    Command::new("xdg-open")
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("open Rune session deep link")?;
+    Ok(())
+}
 pub fn open_path(path: &Path) -> Result<()> {
     Command::new("xdg-open")
         .arg(path)
@@ -775,6 +930,52 @@ pub fn studio_paths() -> (PathBuf, PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_session_script_uses_shared_service_and_quotes_args() {
+        let script = session_launch_script(
+            Path::new("/work dir"),
+            "/bin/opencode",
+            "ses_123",
+            &["--prompt".into(), "a'b".into()],
+        );
+        assert_eq!(
+            script,
+            r#"unset OPENCODE_MODEL OPENCODE_CONFIG OPENCODE_CONFIG_CONTENT OPENCODE_CONFIG_DIR OPENCODE_SESSION_ID; cd '/work dir' && exec '/bin/opencode' --session 'ses_123' '--prompt' 'a'\''b'"#
+        );
+    }
+
+    #[test]
+    fn rune_session_links_validate_ids_and_schemes() {
+        assert!(validate_session_id("sesabc-123.X_y"));
+        assert!(!validate_session_id("ses"));
+        assert!(!validate_session_id("ses/other"));
+        assert!(!validate_session_id("abc123"));
+        assert_eq!(
+            rune_session_url("opencode-rune", "sesabc-123").unwrap(),
+            "opencode-rune://session/sesabc-123"
+        );
+        assert!(rune_session_url("javascript", "sesabc").is_err());
+        assert!(rune_session_url("opencode", "ses/bad").is_err());
+    }
+
+    #[test]
+    fn rune_session_args_become_deep_link_targets() {
+        let args = vec![
+            "--model".into(),
+            "provider/model".into(),
+            "--session".into(),
+            "ses_one".into(),
+        ];
+        let (forwarded, session) = split_rune_session_args(&args);
+        assert_eq!(forwarded, ["--model", "provider/model"]);
+        assert_eq!(session.as_deref(), Some("ses_one"));
+
+        let args = vec!["--session=ses_two".into(), "--help".into()];
+        let (forwarded, session) = split_rune_session_args(&args);
+        assert_eq!(forwarded, ["--help"]);
+        assert_eq!(session.as_deref(), Some("ses_two"));
+    }
 
     #[test]
     fn quotes_single() {

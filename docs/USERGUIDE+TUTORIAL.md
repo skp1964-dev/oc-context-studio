@@ -203,9 +203,9 @@ ocstudio --profile work --tab mcp
 ```
 
 - **Top bar** — profile picker, New/Clone/Delete, Refresh, Save, Apply, Revert,
-  Launch, Dir…; name, model and context window (32k/128k/200k/1M presets). Every
-  control has a tooltip; hover for what it does and what it costs. **Dir…**
-  picks the directory the GUI's Launch opens the session in.
+  Launch…, Dir…; name, model and context window (32k/128k/200k/1M presets). Every
+  control has a tooltip. **Dir…** sets the profile-first launch directory; the
+  Launch… dialog uses the selected project or session directory.
 - **Left panel** — profiles with skill/server counts; inventory summary.
 - **Skills tab** — checkbox per skill, exact cost, source root, `denied globally`
   tag, filter, All/None.
@@ -222,6 +222,33 @@ turn them back on.
   add extra files per profile.
 - **Findings tab** — the same checks as `ocs doctor`.
 - **Bottom bar** — budget vs window with a colored bar and the breakdown.
+
+### Launching projects and sessions
+
+**Launch…** opens the session browser. Projects and sessions load in the
+background from the same OpenCode service used by Rune. Recent projects appear
+first; global, temporary and missing directories are hidden unless **Show
+archived, global and missing projects** is enabled. Select a project to see its
+sessions, then choose a session or **+ New session**. **Include child sessions**
+adds forked sessions to the list. The filter matches project names/directories
+and session titles/directories.
+
+- **None — keep the session’s rules** resumes without changing a session. A
+  selected profile applies that profile’s permission overlay before opening.
+- **New session** creates a session in the selected project directory; a chosen
+  profile sets its agent, model, permissions and OC Context Studio marker.
+- **Fork session** creates and opens a child conversation. A chosen profile is
+  applied to the child, not the parent.
+- **Strict terminal isolation** is available only for new terminal sessions with
+  a profile. It uses the profile runtime config and `--standalone`; it does not
+  target Rune or change an existing session.
+
+Terminal uses the shared OpenCode service. Rune opens the selected session via a
+validated deep link. Project/session requests and launch preparation run off the
+render thread. Applying a profile to a busy session takes effect at its next
+step boundary. Keyboard shortcuts: `/` focuses the filter, Up/Down moves the
+selection, Enter runs the primary action, and Esc closes the dialog. Changing
+target resets the profile selection; choose it again if needed.
 
 ### Model picker
 
@@ -444,6 +471,10 @@ ocs measure [--all] [--server NAME]... [--timeout SECS] [--json] [--cwd DIR]
 ocs budget PROFILE [--json] [--cwd DIR]
 ocs apply PROFILE
 ocs launch PROFILE [--directory DIR] [-- OPENCODE ARGS...]
+ocs projects [--all] [--json]
+ocs sessions [--project ID] [--cwd DIR] [--limit N] [--all] [--children] [--json]
+ocs launch --session ID [--profile NAME] [--use-rune] [--choose]
+ocs profile unapply --session ID
 ocs revert PROFILE
 ocs profile list
 ocs profile new NAME [--preset full|lean|empty] [--from PROFILE]
@@ -507,12 +538,27 @@ The soft agent is the fastest path:
 1. `ocs apply lean`
 2. In OpenCode, press Tab or `/agent` and pick `ocstudio-lean`.
 
-The next model step recomputes the skill list and MCP tool snapshot. Skills and
-instruction blocks outside the profile disappear; the conversation stays.
+The next model step recomputes the skill list and MCP tool snapshot. Unselected
+skills and MCP instruction blocks disappear; AGENTS.md and configured
+instruction files remain, and the conversation stays.
 
 This is the mechanism to use when a session is already open and the model starts
-to struggle. A hard launch is better when you also want to save connections and
-startup time.
+to struggle. You can also apply a profile to a live session from the CLI, then
+open it in the terminal or Rune:
+
+```sh
+ocs projects
+ocs sessions --project <project-id>
+ocs launch --session <session-id> --profile lean
+ocs profile unapply --session <session-id>
+```
+
+Applying a profile updates the session's permissions through the OpenCode
+service. Existing foreign permission rules are preserved; unapply removes only
+the rules OC Context Studio recorded. This hides unselected skills and MCP tools
+on the next step but does not disconnect MCP servers or change the model or
+instruction files. The profile-first `ocs launch PROFILE` path remains the
+isolated runtime launch for a new process.
 
 ## 9. Files and state
 

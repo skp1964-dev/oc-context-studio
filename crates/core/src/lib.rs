@@ -8,6 +8,7 @@ pub mod models;
 pub mod ops;
 pub mod plugin;
 pub mod profile;
+pub mod workspace;
 
 pub use inventory::{approx_tokens, Inventory, Server, Skill, BASE_TOKENS, DEFAULT_MCP_TOKENS};
 pub use profile::{Budget, Profile, Rule};

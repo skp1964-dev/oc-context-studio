@@ -139,10 +139,12 @@ daemon, no database, no hidden state.
 | `models.rs` | `opencode models` discovery, model cache, recent-model list |
 | `library.rs` | onboarding of managed skills and MCP definitions |
 | `profile.rs` | profile schema, presets, ordered permission rules, budget |
-| `apply.rs` | agent Markdown, isolated runtime config, launch |
+| `workspace.rs` | OpenCode project/session API client and response types |
+| `ops.rs` | launch orchestration, profile-to-session permission merge and unapply |
+| `apply.rs` | agent Markdown, isolated runtime config, terminal/Rune launch |
 | `doctor.rs` | heuristics for waste and misconfiguration |
 | `../cli` | argument surface and human output |
-| `../gui` | egui app, background measurement thread |
+| `../gui` | egui app, background measurement/model/launcher workers |
 
 ## 6. Inventory
 
@@ -402,73 +404,181 @@ what the profile owns:
 - `mcp.servers` (every inventory server, disabled unless selected)
 - `agents.<profile>` (description, mode, model, permissions)
 
-Everything else is inherited: custom providers (this is how a provider such as
-`basalt` remains usable), `formatters`, `lsp`, `references`, and other
-environment settings. `plugins`/`plugin` are deliberately removed: they can
-inject context and are not needed for provider definitions. The runtime file is
-written with mode `0600` because the global providers may contain API keys.
+Everything else is inherited: plugins, provider definitions, all servers, all
+skills. The global config is read once and treated as immutable; the user can
+edit it while profiles are active.
 
-Every inventory server appears in `mcp.servers` with `disabled` set to
-`true` unless the profile selects it. Because servers merge by name, this is the
-only reliable way to switch a global server off without editing the global file.
+Both agents (soft + hard apply) carry the profile rules as:
 
-`ocs launch` runs:
+```yaml
+permissions:
+  - action: skill
+    resource: '*'
+    effect: deny
+  - action: skill
+    resource: '<selected>'
+    effect: allow
+  - action: '<server>_*'
+    resource: '*'
+    effect: deny
+  - action: '<server>_*'
+    resource: '*'
+    effect: allow
+```
+
+The deny-all / allow-selected pattern matches OpenCode's permission semantics
+(last-match-wins layers) and prevents rule collision between profiles.
+
+## 11. Session-scoped profile overlays (new in v0.1.1)
+
+### How they work
+
+OpenCode applies permissions in a last-match-wins layer:
+
+```rust
+// packages/core/src/session/context.ts:195
+policy = Permission.Policy.fromRules(agent.info.permissions, session.permissions ?? [])
+```
+
+That means a session can hold its own `permission` column (`session_v2.permission`)
+that layers on top of the agent's permissions. When a profile is "applied" to a
+session, ocstudio writes the profile's overlay rules to the session via:
 
 ```
-OPENCODE_CONFIG_DIR=<runtime> opencode --standalone --session <prepared>
+PATCH /api/session/{id}  { permissions: Rule[], metadata: { ocstudio: {...} } }
 ```
 
-Before launching, it creates a session through the shared server with the
-profile's model and agent and the target directory. The TUI opens that session;
-without this, its startup model picker can replace the profile model with its
-last used model. It also clears inherited `OPENCODE_MODEL`,
-`OPENCODE_CONFIG`/`OPENCODE_CONFIG_CONTENT` and `OPENCODE_SESSION_ID` from the
-child, and seeds the TUI's recent-model list as a fallback. `--session`,
-`--continue`, `-s` and `-c` are respected and skip the preparation; `--prompt`
-skips session creation because an immediate prompt runs before the TUI loads
-(the recent-model fallback still applies).
+No restart, no config-dir switch, works in both terminal and Rune.
 
-The working directory is the profile's `launch_cwd` (a leading `~/` is
-expanded, relative paths resolve against the current directory), or the
-`--directory` override, which wins over the stored value.
+### Applying a profile to an existing session
 
-The GUI's Launch button instead opens that command inside a terminal emulator
-so the session stays visible. Detection honours `$TERMINAL` when it names a
-known terminal, then falls back to kitty, foot, alacritty, xterm, konsole,
-wezterm, gnome-terminal; `st` is excluded because it is frequently Sublime
-Text rather than a terminal. The command is wrapped as
-`sh -c 'cd <dir> && OPENCODE_CONFIG_DIR=<runtime> exec opencode --standalone …'`
-with every path and argument single-quoted: inline `cd` and environment avoid
-the per-terminal differences in cwd/env flags, and `exec` keeps the shell from
-outliving the session.
+1. `GET /api/session/{id}` → read `permissions` and `metadata`.
+2. `base = existing.permissions` minus `metadata.ocstudio.rules` (removes the
+   previously applied profile, keeps foreign rules).
+3. `next = base + overlay_rules(profile, known_servers)`.
+4. `PATCH` with new permissions and updated metadata marker.
+5. Re-read and verify.
 
-`--standalone` guarantees a private server that inherited the environment; the
-shared background service would keep its original config. Credentials and
-sessions live in the data directory and remain shared — profiles are context
-choices, not accounts.
+The marker tracks `{ profile: name, applied_at: timestamp, rules: [...] }`,
+allowing unapply to restore the exact previous state and idempotent re-apply.
 
-### Consequences and caveats
+### Creating a new session with a profile
 
-- Plugins under `~/.config/opencode/plugins` are **not** loaded in a profile
-  launch, because the config directory is replaced. This is deliberate
-  isolation; an `inherit_plugins` option is on the roadmap.
-- The global `skills/` directory is re-added to the generated config explicitly,
-  because replacing `OPENCODE_CONFIG_DIR` would otherwise hide it.
-- Project `opencode.jsonc` still merges in the launched directory. To keep a
-  repo out of a profile, add explicit denies to the profile; the current version
-  does not set a discovery policy.
-- Built-in virtual skills (`opencode`, `report`) are not filesystem entries, but
-  their IDs can be listed in a profile and resolve at runtime.
+```
+POST /api/session  {
+  location: { directory },
+  agent: profile.agent_id,
+  model: profile.model,
+  permissions: overlay_rules(profile, known_servers),
+  metadata: { ocstudio: { profile, applied_at, rules } },
+  title: ...
+}
+```
 
+### Limitations (documented in the UI)
+
+- **MCP servers still connect.** The overlay denies tools (`<server>_*`) but does
+  not prevent connection. Full isolation requires the runtime config + `--standalone`
+  (strict mode).
+- **Models, instruction files, AGENTS.md content are not per-session.** Only
+  skills and MCP tool access are gated.
+- **Applies at the next step boundary,** not retroactively.
+
+This is acceptable because the dominant context costs are the skill catalog
+(~400 tokens per skill, 250+ skills unfiltered) and MCP tool definitions
+(100–1000s tokens per server). The overlay addresses both. Full isolation is
+opt-in for cases where every byte matters.
+
+## 12. Project and session browsing
+
+New command-line and GUI surfaces let the user browse OpenCode's project and
+session history via `GET /api/project` and `GET /api/session`:
+
+```
+ocs projects [--all] [--json]
+ocs sessions [--project ID] [--limit N] [--json]
+```
+
+The GUI launcher dialog lists projects by recent activity and loads the selected
+project's sessions on a background thread. Global, temporary and missing
+projects are hidden by default; archived entries and child sessions can be
+included. It allows the user to:
+
+1. **Resume** a session unchanged (deep link to Rune, `--session` to terminal).
+2. **Apply** a profile to that session (overlay PATCH, preserving foreign rules).
+3. **Create** a session in the selected project with the profile applied.
+4. **Fork** a selected session and optionally apply a profile to its child.
+5. **Strict launch** through the profile runtime and `--standalone`. When a
+   profile has a model, the existing launch helper may prepare a model-bound
+   session through `opencode api`; strict mode does not apply the shared-service
+   overlay flow. It is not available for Rune or existing sessions.
+
+Profile choice defaults to **None** (no overlay), giving a clean session-switch
+experience. Choosing a profile changes the primary action to apply-and-open or
+create-and-open. Changing target resets the profile selection. Busy sessions
+remain selectable, with a warning that changes take effect at the next step
+boundary. `/`, Up/Down, Enter and Esc control filter, selection, primary action
+and dialog closure. All API and launch operations stay off the render thread.
+
+## 13. Rune deep linking and launch
+
+The existing Rune support (`opencode-rune` desktop entry) now uses deep links
+instead of CLI flags. Session IDs are validated against `^ses[A-Za-z0-9._-]+$`
+before building the URL:
+
+```
+opencode-rune://session/<ses_id>      # open an existing session
+opencode://session/<ses_id>           # on stable OpenCode (older Rune)
+opencode-rune://new-session?directory=<abs path>&title=...  # new session (shows dialog)
+```
+
+The launcher process spawns `xdg-open` with `Stdio::null()` and returns
+immediately, allowing it to exit without blocking on Rune's startup.
+
+Scheme detection (`opencode-rune` vs `opencode`) happens at launch time by
+checking:
+
+```sh
+xdg-mime query default x-scheme-handler/opencode-rune
+```
+
+If registered, we use `opencode-rune://`; otherwise `opencode://`. This handles
+both development (Rune not yet default) and stable (older Rune that uses
+`opencode://`).
+
+## 14. API transport and error handling
+
+The `workspace.rs` module uses the installed `opencode api` CLI to query
+projects and sessions, inheriting its authentication and respecting the user's
+`OPENCODE_BIN` override:
+
+```rust
+opencode api GET /api/project?archived=false
+opencode api GET /api/session?project=<id>&parentID=null&archived=false&limit=30&order=desc
+```
+
+This avoids direct HTTP auth complexity and respects the service password. A
+15 s timeout prevents hangs if the service is unresponsive. JSON response
+parsing is tolerant of unknown fields (trailing fields added by newer OpenCode
+versions are ignored).
+
+Errors are surfaced plainly:
+
+- Service unreachable → "OpenCode service not responding. Start it with `opencode serve --service` or run `opencode restart`."
+- Empty results → "No projects" or "No sessions in this project".
+- Malformed JSON → "Failed to parse session list (this is a bug)".
+
+## 11.
 ## 11. GUI
 
 Immediate-mode egui (eframe 0.31) with no async runtime.
 
 - Top bar: profile picker, New/Clone/Delete, Refresh, Save, Apply, Revert,
-  Launch, Dir… (folder picker for the profile's `launch_cwd`), name, model,
-  window with presets. Every control carries an explanatory tooltip (what it
-  changes, what it costs, and the relevant file path). The folder picker runs
-  `rfd` on a worker thread so the portal dialog never blocks the render loop.
+  Launch…, Dir… (folder picker for the profile-first launch `launch_cwd`), name,
+  model, window with presets. Launch… opens the project/session dialog; its
+  selected project or session directory takes precedence over `launch_cwd`.
+  The folder picker runs `rfd` on a worker thread so the portal dialog never
+  blocks the render loop.
 - Left: profile list with counts; inventory summary.
 - Center tabs:
   - **Skills** — checkbox + exact cost + source + "denied globally" tag;
@@ -480,6 +590,9 @@ Immediate-mode egui (eframe 0.31) with no async runtime.
   - **Findings** — doctor output for the current profile.
 - Bottom: budget bar (green < 55%, amber < 80%, red above) with the breakdown
   and the unsaved marker.
+- Launch dialog: recent project/session browser, profile overlay, new/fork and
+  strict-terminal actions. API and launch work runs on worker threads with
+  `mpsc`; `/`, Up/Down, Enter and Esc provide keyboard navigation.
 
 Measurement runs on a `std::thread` with an `mpsc` channel; the UI drains results
 with `try_recv` and requests a repaint every 250 ms. Server costs update live, so

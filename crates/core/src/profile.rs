@@ -145,20 +145,31 @@ impl Profile {
         }
     }
 
-    /// Ordered permission rules: broad denies first, then allows.
-    pub fn rules(&self) -> Vec<Rule> {
-        let mut rules = Vec::new();
-        rules.push(Rule::new("skill", "*", "deny"));
-        for id in &self.skills {
-            rules.push(Rule::new("skill", id, "allow"));
-        }
-        // Every MCP tool is named `<server>_<tool>` in the permission policy.
-        rules.push(Rule::new("*_*", "*", "deny"));
-        for server in &self.servers {
-            if self.hard_off.contains(server) {
+    /// Rules used by generated agents and strict runtime configs.
+    pub fn rules(&self, inv: &Inventory) -> Vec<Rule> {
+        let known_servers: Vec<String> = inv
+            .servers
+            .iter()
+            .map(|server| server.name.clone())
+            .collect();
+        self.overlay_rules(&known_servers)
+    }
+
+    /// Rules that express this profile as a session-scoped permission overlay.
+    /// All known but unselected servers are denied before selected servers are allowed.
+    pub fn overlay_rules(&self, known_servers: &[String]) -> Vec<Rule> {
+        let mut rules = vec![Rule::new("skill", "*", "deny")];
+        rules.extend(self.skills.iter().map(|id| Rule::new("skill", id, "allow")));
+        for server in known_servers {
+            if self.servers.contains(server) && !self.hard_off.contains(server) {
                 continue;
             }
-            rules.push(Rule::new(&format!("{server}_*"), "*", "allow"));
+            rules.push(Rule::new(&format!("{server}_*"), "*", "deny"));
+        }
+        for server in &self.servers {
+            if !self.hard_off.contains(server) {
+                rules.push(Rule::new(&format!("{server}_*"), "*", "allow"));
+            }
         }
         rules
     }
@@ -297,13 +308,78 @@ mod tests {
     }
 
     #[test]
+    fn overlay_rules_deny_all_unselected_known_servers() {
+        let mut profile = Profile::new("x");
+        profile.skills.push("skill-a".into());
+        profile.servers.push("context7".into());
+        let rules = profile.overlay_rules(&["context7".into(), "other".into()]);
+
+        assert!(!rules.iter().any(|rule| rule.action == "*_*"));
+        assert!(rules
+            .iter()
+            .any(|rule| rule.action == "other_*" && rule.effect == "deny"));
+        assert!(rules
+            .iter()
+            .any(|rule| rule.action == "context7_*" && rule.effect == "allow"));
+        assert_eq!(rules.last().unwrap().action, "context7_*");
+    }
+    #[test]
     fn rules_order() {
+        use crate::inventory::{Inventory, Server};
         let mut p = Profile::new("x");
         p.skills = vec!["a".into()];
-        p.servers = vec!["context7".into()];
-        let r = p.rules();
+        p.servers = vec!["context7".into(), "other".into()];
+        p.hard_off = vec!["other".into()];
+        // Create a mock inventory with one server "context7" and one other "other"
+        let inv = Inventory {
+            skills: vec![],
+            servers: vec![
+                Server {
+                    name: "context7".into(),
+                    kind: "local".into(),
+                    target: "cmd".into(),
+                    disabled: false,
+                    legacy: false,
+                    source: "config".into(),
+                    tokens: 100,
+                    measured: false,
+                    config: serde_json::json!({}),
+                },
+                Server {
+                    name: "other".into(),
+                    kind: "local".into(),
+                    target: "cmd".into(),
+                    disabled: false,
+                    legacy: false,
+                    source: "config".into(),
+                    tokens: 100,
+                    measured: false,
+                    config: serde_json::json!({}),
+                },
+            ],
+            instruction_files: vec![],
+            instruction_tokens: 0,
+            roots: vec![],
+            config_path: None,
+            warnings: vec![],
+        };
+        let r = p.rules(&inv);
         assert_eq!(r[0].effect, "deny");
+        assert_eq!(r[0].action, "skill");
+        assert_eq!(r[0].resource, "*");
         assert_eq!(r[1].resource, "a");
+        assert_eq!(r[1].action, "skill");
+        assert_eq!(r[1].effect, "allow");
+        // A hard-off server remains explicitly denied.
+        let deny_other = r
+            .iter()
+            .find(|rule| rule.action == "other_*" && rule.effect == "deny");
+        assert!(deny_other.is_some(), "expected deny rule for other_*");
+        assert!(!r
+            .iter()
+            .any(|rule| rule.action == "other_*" && rule.effect == "allow"));
+        // Last rule should be allow for selected server context7_*
         assert_eq!(r.last().unwrap().action, "context7_*");
+        assert_eq!(r.last().unwrap().effect, "allow");
     }
 }

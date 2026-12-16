@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::engine::{ArgValueCompleter, CompletionCandidate};
 use ocstudio_core::doctor::{doctor, Level};
-use ocstudio_core::{apply, inventory, ops, plugin, profile, Inventory, Profile};
+use ocstudio_core::{apply, inventory, ops, plugin, profile, workspace, Inventory, Profile};
 use std::ffi::OsStr;
 use std::path::PathBuf;
 
@@ -98,6 +98,31 @@ enum Cmd {
         #[arg(long)]
         cwd: Option<PathBuf>,
     },
+    /// List projects exposed by the running OpenCode service.
+    Projects {
+        /// Include archived projects.
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List recent sessions, optionally scoped to a project or directory.
+    Sessions {
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long, value_name = "DIR")]
+        cwd: Option<PathBuf>,
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
+        /// Include archived sessions.
+        #[arg(long)]
+        all: bool,
+        /// Include child sessions as well as root sessions.
+        #[arg(long)]
+        children: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Report context-waste problems.
     Doctor {
         #[arg(add = ArgValueCompleter::new(complete_profile))]
@@ -172,23 +197,29 @@ enum Cmd {
         #[arg(add = ArgValueCompleter::new(complete_profile))]
         name: String,
     },
-    /// Launch OpenCode with a profile (private server, isolated config dir).
+    /// Launch a saved profile or open an existing OpenCode session.
     Launch {
+        /// Existing profile-first launch (keeps the legacy strict runtime behavior).
         #[arg(add = ArgValueCompleter::new(complete_profile))]
-        name: String,
-        /// Working directory to launch OpenCode in; overrides the profile's
-        /// persisted launch directory.
+        name: Option<String>,
+        /// Open or update this existing session.
+        #[arg(long)]
+        session: Option<String>,
+        /// Apply this profile to --session before opening it.
+        #[arg(long, add = ArgValueCompleter::new(complete_profile))]
+        profile: Option<String>,
+        /// Working directory for the legacy profile-first launch.
         #[arg(long, value_name = "DIR")]
         directory: Option<PathBuf>,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
-            /// Launch in OpenCode Rune (desktop) instead of OpenCode server
+        /// Open in OpenCode Rune through its registered deep-link handler.
         #[arg(long)]
         use_rune: bool,
-        /// Auto-prompt to choose between OpenCode and OpenCode Rune (if available)
+        /// Auto-prompt to choose between OpenCode and OpenCode Rune (if available).
         #[arg(long)]
         choose: bool,
-},
+    },
     /// Remove the generated agent and runtime directory for a profile.
     Revert {
         #[arg(add = ArgValueCompleter::new(complete_profile))]
@@ -206,6 +237,12 @@ enum Cmd {
 #[derive(Subcommand)]
 enum ProfileCmd {
     List,
+    /// Remove the OC Context Studio profile overlay from a session.
+    Unapply {
+        /// Session ID to remove the OC Context Studio overlay from.
+        #[arg(long)]
+        session: String,
+    },
     New(NewArgs),
     Show {
         #[arg(add = ArgValueCompleter::new(complete_profile))]
@@ -391,6 +428,65 @@ fn run() -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&i)?);
             } else {
                 print_scan(&i);
+            }
+        }
+        Cmd::Projects { all, json } => {
+            let mut projects = workspace::list_projects(all)?;
+            projects.sort_by_key(|project| std::cmp::Reverse(project.active));
+            if json {
+                println!("{}", serde_json::to_string_pretty(&projects)?);
+            } else if projects.is_empty() {
+                println!("No projects found.");
+            } else {
+                println!("{:<24} {:<28} directory", "project", "name");
+                for project in projects {
+                    println!(
+                        "{:<24} {:<28} {}",
+                        project.id,
+                        project_display_name(&project),
+                        project.canonical.display()
+                    );
+                }
+            }
+        }
+        Cmd::Sessions {
+            project,
+            cwd,
+            limit,
+            all,
+            children,
+            json,
+        } => {
+            anyhow::ensure!(limit > 0, "--limit must be at least 1");
+            let mut sessions = workspace::list_sessions(
+                project.as_deref(),
+                cwd.as_deref(),
+                limit,
+                !children,
+                all,
+                None,
+            )?;
+            sessions.sort_by_key(|session| std::cmp::Reverse(session.updated));
+            if json {
+                println!("{}", serde_json::to_string_pretty(&sessions)?);
+            } else if sessions.is_empty() {
+                println!("No sessions found.");
+            } else {
+                println!(
+                    "{:<22} {:<36} {:<10} {:<18} model",
+                    "session", "title", "updated", "agent"
+                );
+                for session in sessions {
+                    println!(
+                        "{:<22} {:<36} {:<10} {:<18} {}",
+                        session.id,
+                        truncate(&session.title, 36),
+                        relative_time(session.updated),
+                        session.agent.as_deref().unwrap_or("-"),
+                        session.model.as_deref().unwrap_or("-")
+                    );
+                    println!("  directory: {}", session.directory.display());
+                }
             }
         }
         Cmd::Doctor { profile, cwd } => {
@@ -623,6 +719,13 @@ fn run() -> Result<()> {
                     );
                 }
             }
+            ProfileCmd::Unapply { session } => {
+                let session = ops::clear_profile_from_session(&session)?;
+                println!(
+                    "cleared OC Context Studio profile overlay from {}",
+                    session.id
+                );
+            }
             ProfileCmd::New(a) => {
                 let i = inv(None)?;
                 let p = ops::new_profile(&a.name, a.from.as_deref(), &a.preset, &i)?;
@@ -692,42 +795,87 @@ fn run() -> Result<()> {
         }
         Cmd::Launch {
             name,
+            session,
+            profile: profile_name,
             directory,
             args,
             use_rune,
             choose,
         } => {
-            let i = inv(None)?;
-            let p = profile::load(&name)?;
-            ops::remember_profile_model(&p);
-            // Effective working directory: the --directory override wins,
-            // otherwise the profile's persisted launch directory.
-            let dir = directory
-                .as_deref()
-                .map(|d| d.to_str().context("--directory must be valid UTF-8"))
-                .transpose()?;
-            let cwd = ops::effective_launch_cwd(&p, dir)?;
-
-            // Determine launch target
-            let target = if use_rune {
-                apply::LaunchTarget::OpenCodeRune
-            } else if choose {
-                apply::choose_launch_target()?
-            } else {
-                apply::LaunchTarget::OpenCode
-            };
-
-            match target {
-                apply::LaunchTarget::OpenCode => {
-                    apply::launch(&p, &i, &args, true, cwd.as_deref())?;
+            if let Some(session_id) = session {
+                anyhow::ensure!(
+                    name.is_none(),
+                    "do not combine a profile name with --session"
+                );
+                anyhow::ensure!(
+                    directory.is_none(),
+                    "--directory is not used with --session"
+                );
+                let session = workspace::get_session(&session_id)?;
+                anyhow::ensure!(
+                    session.directory.is_dir(),
+                    "session directory does not exist: {}",
+                    session.directory.display()
+                );
+                if let Some(profile_name) = profile_name {
+                    let inventory = inv(Some(session.directory.clone()))?;
+                    let selected_profile = profile::load(&profile_name)?;
+                    ops::apply_profile_to_session(&session.id, &selected_profile, &inventory)?;
+                    println!(
+                        "applied profile '{}' to session {}",
+                        selected_profile.name, session.id
+                    );
                 }
-                apply::LaunchTarget::OpenCodeRune => {
-                    if let Some(rune_bin) = apply::opencode_rune_bin() {
-                        apply::launch_in_rune(&rune_bin, &p, &i, &args, cwd.as_deref())?;
-                        println!("launched {} in OpenCode Rune", p.name);
-                    } else {
-                        eprintln!("warning: opencode-rune not found, falling back to opencode");
+
+                let target = if use_rune {
+                    apply::LaunchTarget::OpenCodeRune
+                } else if choose {
+                    apply::choose_launch_target()?
+                } else {
+                    apply::LaunchTarget::OpenCode
+                };
+                match target {
+                    apply::LaunchTarget::OpenCode => {
+                        apply::open_session_in_terminal(&session.id, &session.directory, &args)?;
+                    }
+                    apply::LaunchTarget::OpenCodeRune => {
+                        apply::open_session_in_rune(&session.id)?;
+                    }
+                }
+            } else {
+                anyhow::ensure!(
+                    profile_name.is_none(),
+                    "--profile requires --session in this phase"
+                );
+                let name = name.context("provide a profile name or --session <id>")?;
+                let i = inv(None)?;
+                let p = profile::load(&name)?;
+                ops::remember_profile_model(&p);
+                // The profile-first path retains the existing isolated runtime behavior.
+                let dir = directory
+                    .as_deref()
+                    .map(|d| d.to_str().context("--directory must be valid UTF-8"))
+                    .transpose()?;
+                let cwd = ops::effective_launch_cwd(&p, dir)?;
+                let target = if use_rune {
+                    apply::LaunchTarget::OpenCodeRune
+                } else if choose {
+                    apply::choose_launch_target()?
+                } else {
+                    apply::LaunchTarget::OpenCode
+                };
+                match target {
+                    apply::LaunchTarget::OpenCode => {
                         apply::launch(&p, &i, &args, true, cwd.as_deref())?;
+                    }
+                    apply::LaunchTarget::OpenCodeRune => {
+                        if let Some(rune_bin) = apply::opencode_rune_bin() {
+                            apply::launch_in_rune(&rune_bin, &p, &i, &args, cwd.as_deref())?;
+                            println!("launched {} in OpenCode Rune", p.name);
+                        } else {
+                            eprintln!("warning: opencode-rune not found, falling back to opencode");
+                            apply::launch(&p, &i, &args, true, cwd.as_deref())?;
+                        }
                     }
                 }
             }
@@ -821,6 +969,42 @@ fn run() -> Result<()> {
     Ok(())
 }
 
+fn project_display_name(project: &workspace::ProjectRef) -> String {
+    project
+        .name
+        .clone()
+        .or_else(|| {
+            project
+                .canonical
+                .file_name()
+                .map(|name| name.to_string_lossy().into())
+        })
+        .unwrap_or_else(|| project.canonical.display().to_string())
+}
+
+fn relative_time(timestamp_ms: u64) -> String {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let seconds = now_ms.saturating_sub(timestamp_ms) / 1_000;
+    match seconds {
+        0..=59 => "now".to_string(),
+        60..=3_599 => format!("{}m ago", seconds / 60),
+        3_600..=86_399 => format!("{}h ago", seconds / 3_600),
+        _ => format!("{}d ago", seconds / 86_400),
+    }
+}
+
+fn truncate(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let prefix: String = chars.by_ref().take(max_chars.saturating_sub(1)).collect();
+    if chars.next().is_some() {
+        format!("{prefix}…")
+    } else {
+        text.to_string()
+    }
+}
 fn print_plugin_status(s: &plugin::PluginStatus) {
     println!("ocs: {}", s.ocs_bin);
     println!("OpenCode plugin:");

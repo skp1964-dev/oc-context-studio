@@ -12,3 +12,4 @@ serde_yaml.workspace = true
 json5.workspace = true
 walkdir.workspace = true
 dirs.workspace = true
+regex.workspace = true
