@@ -6,7 +6,7 @@ use ocstudio_core::doctor::{doctor, Level};
 use ocstudio_core::library::{self, InstalledSkill};
 use ocstudio_core::measure::{self, Measurement};
 use ocstudio_core::models;
-use ocstudio_core::{apply, inventory, profile, Inventory, Profile};
+use ocstudio_core::{apply, inventory, ops, profile, Inventory, Profile};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -119,13 +119,8 @@ fn parse_kv(text: &str) -> Result<BTreeMap<String, String>, String> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let (k, v) = line
-            .split_once('=')
-            .ok_or_else(|| format!("expected KEY=VALUE, got '{line}'"))?;
-        if k.trim().is_empty() {
-            return Err(format!("empty key in '{line}'"));
-        }
-        out.insert(k.trim().to_string(), v.trim().to_string());
+        let (k, v) = ops::parse_kv_pair(line).map_err(|e| e.to_string())?;
+        out.insert(k, v.trim().to_string());
     }
     Ok(out)
 }
@@ -271,10 +266,7 @@ impl App {
         let (tx, rx) = std::sync::mpsc::channel();
         self.models_rx = Some(rx);
         std::thread::spawn(move || {
-            let found = models::detect().unwrap_or_default();
-            if !found.is_empty() {
-                let _ = models::save_cache(&found);
-            }
+            let found = ops::detect_models_cached();
             let _ = tx.send(found);
         });
     }
@@ -901,12 +893,12 @@ impl App {
                     .unwrap_or(0);
                 self.select(idx);
                 self.dirty = false;
-                if let Some(m) = p.model.clone() {
-                    self.recent_models = models::remember(&m);
+                if let Some(r) = ops::remember_profile_model(&p) {
+                    self.recent_models = r;
                 }
                 match action {
                     Action::Launch => {
-                        let cwd = apply::resolve_launch_cwd(&p)?;
+                        let cwd = ops::effective_launch_cwd(&p, None)?;
                         let term = apply::launch_in_terminal(&p, &self.inv, &[], cwd.as_deref())?;
                         Ok(format!(
                             "Launched {} in {term} with a private server",

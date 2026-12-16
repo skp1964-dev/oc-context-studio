@@ -1,8 +1,8 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::engine::{ArgValueCompleter, CompletionCandidate};
 use ocstudio_core::doctor::{doctor, Level};
-use ocstudio_core::{apply, inventory, profile, Inventory, Profile};
+use ocstudio_core::{apply, inventory, ops, profile, Inventory, Profile};
 use std::ffi::OsStr;
 use std::path::PathBuf;
 
@@ -269,20 +269,6 @@ enum McpCmd {
     },
 }
 
-fn kv(pairs: &[String]) -> Result<std::collections::BTreeMap<String, String>> {
-    let mut out = std::collections::BTreeMap::new();
-    for pair in pairs {
-        let (k, v) = pair
-            .split_once('=')
-            .with_context(|| format!("expected KEY=VALUE, got '{pair}'"))?;
-        if k.trim().is_empty() {
-            bail!("empty key in '{pair}'");
-        }
-        out.insert(k.trim().to_string(), v.to_string());
-    }
-    Ok(out)
-}
-
 #[derive(Args)]
 struct NewArgs {
     name: String,
@@ -365,12 +351,7 @@ fn run() -> Result<()> {
             cwd,
         } => {
             let i = inv(cwd)?;
-            let picked: Vec<&inventory::Server> = i
-                .servers
-                .iter()
-                .filter(|s| all || !s.disabled)
-                .filter(|s| server.is_empty() || server.contains(&s.name))
-                .collect();
+            let picked = ops::pick_servers(&i, all, &server);
             if picked.is_empty() {
                 println!("nothing to measure");
                 return Ok(());
@@ -439,7 +420,7 @@ fn run() -> Result<()> {
                 header,
                 force,
             } => {
-                let headers = kv(&header)?;
+                let headers = ops::kv(&header)?;
                 let cfg = ocstudio_core::library::remote_config(&url, headers)?;
                 ocstudio_core::library::add_mcp(&name, cfg, force)?;
                 println!("added remote MCP server {name}");
@@ -451,7 +432,7 @@ fn run() -> Result<()> {
                 force,
                 command,
             } => {
-                let env = kv(&env)?;
+                let env = ops::kv(&env)?;
                 let cfg = ocstudio_core::library::local_config(command, env, cwd)?;
                 ocstudio_core::library::add_mcp(&name, cfg, force)?;
                 println!("added local MCP server {name}");
@@ -499,25 +480,18 @@ fn run() -> Result<()> {
             }
         },
         Cmd::TestModel { model } => {
-            if !ocstudio_core::models::valid_model(&model) {
-                bail!("expected provider/model (for example deepseek/deepseek-flash)");
-            }
             println!("testing {model} with a minimal isolated config...");
-            let r = ocstudio_core::models::test_connection(&model);
-            if r.ok {
-                println!(
-                    "OK  {}  {:.1}s  {} in / {} out  ${:.6}",
-                    r.model,
-                    r.elapsed_ms as f64 / 1000.0,
-                    r.input_tokens,
-                    r.output_tokens,
-                    r.cost
-                );
-                if !r.text.trim().is_empty() {
-                    println!("response: {}", r.text.trim());
-                }
-            } else {
-                bail!("connection failed: {}", r.error);
+            let r = ops::test_model(&model)?;
+            println!(
+                "OK  {}  {:.1}s  {} in / {} out  ${:.6}",
+                r.model,
+                r.elapsed_ms as f64 / 1000.0,
+                r.input_tokens,
+                r.output_tokens,
+                r.cost
+            );
+            if !r.text.trim().is_empty() {
+                println!("response: {}", r.text.trim());
             }
         }
         Cmd::Completions { shell } => {
@@ -546,10 +520,7 @@ fn run() -> Result<()> {
                 ocstudio_core::models::load_cache().models
             };
             if list.is_empty() {
-                list = ocstudio_core::models::detect().unwrap_or_default();
-                if !list.is_empty() {
-                    let _ = ocstudio_core::models::save_cache(&list);
-                }
+                list = ops::detect_models_cached();
             }
             if json {
                 println!("{}", serde_json::to_string_pretty(&list)?);
@@ -589,16 +560,7 @@ fn run() -> Result<()> {
             }
             ProfileCmd::New(a) => {
                 let i = inv(None)?;
-                let mut p = match a.from {
-                    Some(from) => profile::load(&from)?,
-                    None => match a.preset.as_str() {
-                        "full" => Profile::full(&i),
-                        "lean" => Profile::lean(&i),
-                        "empty" => Profile::new(&a.name),
-                        other => bail!("unknown preset '{other}' (full|lean|empty)"),
-                    },
-                };
-                p.name = a.name;
+                let p = ops::new_profile(&a.name, a.from.as_deref(), &a.preset, &i)?;
                 let path = profile::save(&p)?;
                 apply::apply(&p, &i)?;
                 println!("created {} ({})", p.name, path.display());
@@ -616,43 +578,22 @@ fn run() -> Result<()> {
             ProfileCmd::Set(a) => {
                 let i = inv(None)?;
                 let mut p = profile::load(&a.name)?;
-                for s in a.add_skill {
-                    if !i.skills.iter().any(|x| x.id == s) {
-                        eprintln!("warning: skill '{s}' is not in the inventory");
-                    }
-                    if !p.skills.contains(&s) {
-                        p.skills.push(s);
-                    }
-                }
-                p.skills.retain(|s| !a.rm_skill.contains(s));
-                for s in a.add_mcp {
-                    if !i.servers.iter().any(|x| x.name == s) {
-                        eprintln!("warning: MCP server '{s}' is not configured");
-                    }
-                    if !p.servers.contains(&s) {
-                        p.servers.push(s);
-                    }
-                }
-                p.servers.retain(|s| !a.rm_mcp.contains(s));
-                for s in a.hard_off {
-                    if !p.hard_off.contains(&s) {
-                        p.hard_off.push(s);
-                    }
-                }
-                if let Some(m) = a.model {
-                    p.model = Some(m);
-                }
-                if let Some(w) = a.window {
-                    p.model_context = w;
-                }
-                if let Some(d) = a.description {
-                    p.description = d;
+                let edits = ops::ProfileEdits {
+                    add_skills: a.add_skill,
+                    rm_skills: a.rm_skill,
+                    add_mcps: a.add_mcp,
+                    rm_mcps: a.rm_mcp,
+                    hard_off: a.hard_off,
+                    model: a.model,
+                    window: a.window,
+                    description: a.description,
+                };
+                for w in ops::apply_profile_edits(&mut p, &edits, &i) {
+                    eprintln!("warning: {w}");
                 }
                 profile::save(&p)?;
                 apply::apply(&p, &i)?;
-                if let Some(m) = &p.model {
-                    ocstudio_core::models::remember(m);
-                }
+                ops::remember_profile_model(&p);
                 println!(
                     "updated {} (skills={} servers={})",
                     p.name,
@@ -675,9 +616,7 @@ fn run() -> Result<()> {
             let i = inv(None)?;
             let p = profile::load(&name)?;
             let r = apply::apply(&p, &i)?;
-            if let Some(m) = &p.model {
-                ocstudio_core::models::remember(m);
-            }
+            ops::remember_profile_model(&p);
             println!("agent:   {}", r.agent_file.display());
             println!("runtime: {}", r.runtime_dir.display());
             println!(
@@ -693,17 +632,14 @@ fn run() -> Result<()> {
         } => {
             let i = inv(None)?;
             let p = profile::load(&name)?;
-            if let Some(m) = &p.model {
-                ocstudio_core::models::remember(m);
-            }
+            ops::remember_profile_model(&p);
             // Effective working directory: the --directory override wins,
             // otherwise the profile's persisted launch directory.
-            let cwd = match directory.as_deref() {
-                Some(d) => Some(apply::resolve_dir(
-                    d.to_str().context("--directory must be valid UTF-8")?,
-                )?),
-                None => apply::resolve_launch_cwd(&p)?,
-            };
+            let dir = directory
+                .as_deref()
+                .map(|d| d.to_str().context("--directory must be valid UTF-8"))
+                .transpose()?;
+            let cwd = ops::effective_launch_cwd(&p, dir)?;
             apply::launch(&p, &i, &args, true, cwd.as_deref())?;
         }
         Cmd::Revert { name } => {
