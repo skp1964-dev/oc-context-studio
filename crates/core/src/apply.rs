@@ -682,6 +682,7 @@ pub fn launch_in_rune(
     Ok(Some(cmd.spawn().context("start opencode-rune")?))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LaunchTarget {
     OpenCode,
     OpenCodeRune,

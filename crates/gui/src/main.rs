@@ -154,6 +154,8 @@ struct App {
     onboard_rx: Option<Receiver<OnboardMsg>>,
     folder_rx: Option<Receiver<Option<PathBuf>>>,
     folder_picking: bool,
+    launch_target: apply::LaunchTarget,
+    rune_available: bool,
 }
 
 impl App {
@@ -190,6 +192,9 @@ impl App {
             onboard_rx: None,
             folder_rx: None,
             folder_picking: false,
+        
+            launch_target: apply::LaunchTarget::OpenCode,
+            rune_available: apply::opencode_rune_bin().is_some(),
         };
         app.reload_profiles();
         if app.profiles.is_empty() {
@@ -899,11 +904,26 @@ impl App {
                 match action {
                     Action::Launch => {
                         let cwd = ops::effective_launch_cwd(&p, None)?;
-                        let term = apply::launch_in_terminal(&p, &self.inv, &[], cwd.as_deref())?;
-                        Ok(format!(
-                            "Launched {} in {term} with a private server",
-                            p.name
-                        ))
+                        match self.launch_target {
+                            apply::LaunchTarget::OpenCode => {
+                                let term = apply::launch_in_terminal(&p, &self.inv, &[], cwd.as_deref())?;
+                                Ok(format!(
+                                    "Launched {} in {term} with a private server",
+                                    p.name
+                                ))
+                            }
+                            apply::LaunchTarget::OpenCodeRune => {
+                                if let Some(rune_bin) = apply::opencode_rune_bin() {
+                                    apply::launch_in_rune(&rune_bin, &p, &self.inv, &[], cwd.as_deref())?;
+                                    Ok(format!(
+                                        "Launched {} in OpenCode Rune",
+                                        p.name
+                                    ))
+                                } else {
+                                    Err(anyhow::anyhow!("OpenCode Rune not found. Please install it or select OpenCode instead."))
+                                }
+                            }
+                        }
                     }
                     Action::Apply => Ok(format!(
                         "Applied: agent {} + runtime {}",
@@ -1090,6 +1110,41 @@ impl eframe::App for App {
                 {
                     action = Some(Action::Revert);
                 }
+                ui.separator();
+                ui.label("Launch target:")
+                    .on_hover_text("Choose where to launch this profile");
+                ui.horizontal(|ui| {
+                    let opencode_text = if self.launch_target == apply::LaunchTarget::OpenCode {
+                        "OpenCode (server in terminal)"
+                    } else {
+                        "OpenCode (server in terminal)"
+                    };
+                    
+                    if ui
+                        .radio(self.launch_target == apply::LaunchTarget::OpenCode, opencode_text)
+                        .on_hover_text("Launch in OpenCode with a private isolated server in your terminal")
+                        .clicked()
+                    {
+                        self.launch_target = apply::LaunchTarget::OpenCode;
+                    }
+                    
+                    let rune_response = ui.radio(
+                        self.launch_target == apply::LaunchTarget::OpenCodeRune,
+                        "OpenCode Rune (desktop app)"
+                    );
+                    
+                    let rune_response = if self.rune_available {
+                        rune_response.on_hover_text("Launch in OpenCode Rune, the desktop GUI application")
+                    } else {
+                        rune_response.on_hover_text("OpenCode Rune not installed. Install it to use this option.")
+                    };
+                    
+                    if rune_response.clicked() && self.rune_available {
+                        self.launch_target = apply::LaunchTarget::OpenCodeRune;
+                    }
+                });
+
+                
                 if ui
                     .button("Launch")
                     .on_hover_text(
