@@ -1,8 +1,8 @@
-// OC Context Studio — opencode-rune plugin, window half.
+// OC Context Studio — opencode-desktop plugin, window half.
 //
-// Thin wrapper over the `ocs` CLI. The binary path is written next to this file
-// as `config.js` by `ocs plugin register-rune`; fall back to `OCSTUDIO_BIN`
-// (via the app environment) and then `ocs` on PATH.
+// Thin wrapper over the `ocstudio-cli` CLI. The binary path is written next to this file
+// as `config.js` by `ocstudio-cli plugin register-desktop`; fall back to
+// `OCSTUDIO_CLI_BIN`, the legacy `OCSTUDIO_BIN`, and then `ocstudio-cli` on PATH.
 //
 // Contract 1.14: uses AddCommand, AddPanel, Toast, Process.RunAsync and
 // Dialog.PromptAsync.
@@ -14,11 +14,11 @@ let cfg = {};
 try {
   cfg = require("./config.js");
 } catch (_) {
-  // No config.js: rely on PATH/OCSTUDIO_BIN.
+  // No config.js: rely on PATH or the CLI binary environment overrides.
 }
 
 function ocsBin() {
-  return cfg.ocsBin || process.env.OCSTUDIO_BIN || "ocs";
+  return cfg.ocsBin || process.env.OCSTUDIO_CLI_BIN || process.env.OCSTUDIO_BIN || "ocstudio-cli";
 }
 
 module.exports = plugin.defineWindow((ctx) => {
@@ -33,7 +33,7 @@ module.exports = plugin.defineWindow((ctx) => {
     if (out.ok) {
       Toast.Success(okTitle, out.stdout.trim() || "done");
     } else {
-      Toast.Error("OC Context Studio", out.stderr.trim() || out.error || "ocs failed");
+      Toast.Error("OC Context Studio", out.stderr.trim() || out.error || "ocstudio-cli failed");
     }
   }
 
@@ -41,7 +41,7 @@ module.exports = plugin.defineWindow((ctx) => {
     id: "open",
     title: "OC Context Studio: Show status",
     group: "OC Studio",
-    keywords: "context profile budget studio ocs",
+    keywords: "context profile budget studio ocstudio-cli",
     bind: "mod+shift+o",
     slash: { name: "ocstudio" },
     run: () => show(["plugin", "status"], "OC Context Studio"),
@@ -51,7 +51,7 @@ module.exports = plugin.defineWindow((ctx) => {
     id: "apply",
     title: "OC Context Studio: Apply a profile",
     group: "OC Studio",
-    keywords: "context profile apply studio ocs",
+    keywords: "context profile apply studio ocstudio-cli",
     run: async () => {
       const name = await Dialog.PromptAsync({
         title: "Apply a profile",

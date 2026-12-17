@@ -1,6 +1,6 @@
 //! Shared command operations.
 //!
-//! Typed glue logic shared by the CLI and the GUI (and, later, `ocs serve`
+//! Typed glue logic shared by the CLI and the GUI (and, later, `ocstudio-cli serve`
 //! and the plugin surfaces). Callers own the presentation: this module
 //! returns data and errors, never printed text.
 
@@ -89,7 +89,7 @@ pub fn new_profile(
     Ok(p)
 }
 
-/// Field edits applied by `ocs profile set`.
+/// Field edits applied by `ocstudio-cli profile set`.
 #[derive(Default)]
 pub struct ProfileEdits {
     pub add_skills: Vec<String>,
@@ -447,8 +447,8 @@ pub fn execute_launch(plan: &LaunchPlan<'_>, inv: &Inventory) -> Result<LaunchOu
             apply::LaunchTarget::OpenCode => {
                 apply::launch_session_in_terminal(&session_id, &plan.directory, plan.args)?;
             }
-            apply::LaunchTarget::OpenCodeRune => {
-                apply::open_session_in_rune(&session_id)?;
+            apply::LaunchTarget::OpenCodeDesktop => {
+                apply::open_session_in_desktop(&session_id)?;
             }
         }
     }
@@ -692,7 +692,7 @@ mod tests {
     }
 
     #[test]
-    fn strict_launch_rejects_rune_before_starting_any_process() {
+    fn strict_launch_rejects_desktop_before_starting_any_process() {
         let inventory = inv(Vec::new(), Vec::new());
         let profile = Profile::new("strict");
         let project = workspace::ProjectRef {
@@ -702,7 +702,7 @@ mod tests {
         };
         let args = Vec::new();
         let plan = LaunchPlan {
-            target: apply::LaunchTarget::OpenCodeRune,
+            target: apply::LaunchTarget::OpenCodeDesktop,
             project: &project,
             session: None,
             directory: PathBuf::from("/tmp"),

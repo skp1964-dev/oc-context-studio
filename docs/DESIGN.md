@@ -123,7 +123,7 @@ a skill denied globally can still be re-enabled deliberately.
                                 ┌───────────────┴───────────────┐
                                 ▼                               ▼
                         ┌──────────────┐                ┌───────────────┐
-                        │ ocs (CLI)    │                │ ocstudio (GUI)│
+                        │ ocstudio-cli (CLI)    │                │ ocstudio (GUI)│
                         └──────────────┘                └───────────────┘
 ```
 
@@ -141,7 +141,7 @@ daemon, no database, no hidden state.
 | `profile.rs` | profile schema, presets, ordered permission rules, budget |
 | `workspace.rs` | OpenCode project/session API client and response types |
 | `ops.rs` | launch orchestration, profile-to-session permission merge and unapply |
-| `apply.rs` | agent Markdown, isolated runtime config, terminal/Rune launch |
+| `apply.rs` | agent Markdown, isolated runtime config, terminal/Desktop launch |
 | `doctor.rs` | heuristics for waste and misconfiguration |
 | `../cli` | argument surface and human output |
 | `../gui` | egui app, background measurement/model/launcher workers |
@@ -330,6 +330,9 @@ HTTP catalog (`index.json`, all entries, `<base>/<name>/<file>` downloads), or
 `~/.config/ocstudio/tmp`, validates the frontmatter description, caps the tree
 at 5 MB / 500 files, and never follows symlinks out of the source. The default id
 comes from the original source name (not the staging directory), slugified.
+`skill new` also scaffolds a starter `SKILL.md` (required `name` and
+`description` frontmatter plus workflow sections) directly in the managed
+library.
 
 The MCP library is a small JSON object using OpenCode's server schema. It is
 written atomically with mode 0600 because headers and environment values may
@@ -350,7 +353,7 @@ This keeps onboarding safe and reversible: deleting a directory or an entry in
 ### Exporting to the global config
 
 `config_edit.rs` is a small comment-preserving JSONC editor used by
-`ocs mcp export` and the MCP tab's `export` button. It locates `mcp.servers`
+`ocstudio-cli mcp export` and the MCP tab's `export` button. It locates `mcp.servers`
 (or creates `mcp`/`servers` when missing), inserts the server block, optionally
 replaces an existing entry (`--force`), and validates the whole document with
 `json5` before writing. The original file is copied to
@@ -362,6 +365,29 @@ The editor only understands the structural subset it needs (objects, arrays,
 strings, comments); scalar values are skipped while walking. It is unit-tested
 for insertion into empty/root/`mcp`-only/`mcp.servers` documents, duplicate
 replacement and comment preservation.
+
+## 9.6 Agent interface (MCP)
+
+`agent_api.rs` is a transport-agnostic tool catalog: it describes the
+input schemas, read-only/destructive flags and handlers for the context
+operations, and returns JSON. `mcp_server.rs` wraps that catalog in an MCP
+stdio server: newline-delimited JSON-RPC 2.0, protocol version `2025-11-25`
+(with older-version negotiation), `initialize`, `ping`, `tools/list` and
+`tools/call`. `ocstudio-cli mcp serve [--read-only]` starts it.
+
+The server is local-only and needs no authentication because it inherits the
+caller's user permissions. There is no listener. `--read-only` removes
+mutating tools from discovery and rejects calls to them. The catalog covers
+inventory, profiles, budgets, skills, managed MCP servers, applying/reverting,
+measurement and model tests; interactive launch, project/session browsing and
+plugin management stay CLI-only.
+
+The server is itself an MCP server managed by OC Context Studio: adding it to a
+profile gives that profile's agent the ocstudio tools, and its tool set is
+subject to the same profile allowlist as every other server. HTTP and REST
+transport options are analyzed in `docs/AGENT_API.md`; the recommendation is
+to add Streamable HTTP MCP before a bespoke REST facade, and to keep
+`agent_api` as the single capability contract.
 
 ## 10. Applying a profile
 
@@ -448,7 +474,7 @@ session, ocstudio writes the profile's overlay rules to the session via:
 PATCH /api/session/{id}  { permissions: Rule[], metadata: { ocstudio: {...} } }
 ```
 
-No restart, no config-dir switch, works in both terminal and Rune.
+No restart, no config-dir switch, works in both terminal and Desktop.
 
 ### Applying a profile to an existing session
 
@@ -495,8 +521,8 @@ New command-line and GUI surfaces let the user browse OpenCode's project and
 session history via `GET /api/project` and `GET /api/session`:
 
 ```
-ocs projects [--all] [--json]
-ocs sessions [--project ID] [--limit N] [--json]
+ocstudio-cli projects [--all] [--json]
+ocstudio-cli sessions [--project ID] [--limit N] [--json]
 ```
 
 The GUI launcher dialog lists projects by recent activity and loads the selected
@@ -504,14 +530,14 @@ project's sessions on a background thread. Global, temporary and missing
 projects are hidden by default; archived entries and child sessions can be
 included. It allows the user to:
 
-1. **Resume** a session unchanged (deep link to Rune, `--session` to terminal).
+1. **Resume** a session unchanged (deep link to Desktop, `--session` to terminal).
 2. **Apply** a profile to that session (overlay PATCH, preserving foreign rules).
 3. **Create** a session in the selected project with the profile applied.
 4. **Fork** a selected session and optionally apply a profile to its child.
 5. **Strict launch** through the profile runtime and `--standalone`. When a
    profile has a model, the existing launch helper may prepare a model-bound
    session through `opencode api`; strict mode does not apply the shared-service
-   overlay flow. It is not available for Rune or existing sessions.
+   overlay flow. It is not available for Desktop or existing sessions.
 
 Profile choice defaults to **None** (no overlay), giving a clean session-switch
 experience. Choosing a profile changes the primary action to apply-and-open or
@@ -520,30 +546,30 @@ remain selectable, with a warning that changes take effect at the next step
 boundary. `/`, Up/Down, Enter and Esc control filter, selection, primary action
 and dialog closure. All API and launch operations stay off the render thread.
 
-## 13. Rune deep linking and launch
+## 13. Desktop deep linking and launch
 
-The existing Rune support (`opencode-rune` desktop entry) now uses deep links
+OpenCode Desktop launching now uses deep links
 instead of CLI flags. Session IDs are validated against `^ses[A-Za-z0-9._-]+$`
 before building the URL:
 
 ```
-opencode-rune://session/<ses_id>      # open an existing session
-opencode://session/<ses_id>           # on stable OpenCode (older Rune)
-opencode-rune://new-session?directory=<abs path>&title=...  # new session (shows dialog)
+opencode-desktop://session/<ses_id>      # open an existing session
+opencode://session/<ses_id>           # on stable OpenCode (older Desktop)
+opencode-desktop://new-session?directory=<abs path>&title=...  # new session (shows dialog)
 ```
 
 The launcher process spawns `xdg-open` with `Stdio::null()` and returns
-immediately, allowing it to exit without blocking on Rune's startup.
+immediately, allowing it to exit without blocking on Desktop's startup.
 
-Scheme detection (`opencode-rune` vs `opencode`) happens at launch time by
+Scheme detection (`opencode-desktop` vs `opencode`) happens at launch time by
 checking:
 
 ```sh
-xdg-mime query default x-scheme-handler/opencode-rune
+xdg-mime query default x-scheme-handler/opencode-desktop
 ```
 
-If registered, we use `opencode-rune://`; otherwise `opencode://`. This handles
-both development (Rune not yet default) and stable (older Rune that uses
+If registered, we use `opencode-desktop://`; otherwise `opencode://`. This handles
+both development (Desktop not yet default) and stable (older Desktop that uses
 `opencode://`).
 
 ## 14. API transport and error handling
@@ -641,11 +667,11 @@ writing anything. The JSONL stream supplies the text, `step_finish` tokens and
 cost; a `provider.*` error event supplies the failure message. The run has a 90 s
 deadline, the archived session is deleted best-effort, and the probe directory is
 removed. The GUI runs it on a thread and shows the outcome in a modal; the CLI
-exposes it as `ocs test-model`.
+exposes it as `ocstudio-cli test-model`.
 
 ## 12. Safety and reversibility
 
-- Generated agents are named `ocstudio-*`; `ocs revert` removes them and the
+- Generated agents are named `ocstudio-*`; `ocstudio-cli revert` removes them and the
   runtime directory. Profiles are never deleted implicitly.
 - The app never writes the user's `opencode.jsonc`; config is read-only.
 - Runtime directories are disposable and regenerated on every apply/launch.
@@ -659,7 +685,7 @@ exposes it as `ocs test-model`.
 |---|---|---|
 | Profile skill list empty | `default_agent` not the generated agent, or session kept an old agent | switch to `ocstudio-<name>`; `/agent` |
 | MCP tools still visible | profile applied only as soft agent and session rules allowed them | use hard launch or check rule order |
-| Budget differs from reality | unmeasured servers (120 default) or tokenizer drift | `ocs measure` |
+| Budget differs from reality | unmeasured servers (120 default) or tokenizer drift | `ocstudio-cli measure` |
 | `profile launch` shows old config | shared service reused | always `--standalone` (the launcher does) |
 | Measure fails with 401 | OAuth-capable remote server | sign in with `/mcps`; probe uses config headers only |
 | Duplicate skill IDs | same ID in multiple roots | later root wins; doctor reports shadowing |

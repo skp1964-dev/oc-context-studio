@@ -8,5 +8,5 @@
     "./server": "./index.js"
   },
   "license": "MIT",
-  "description": "OC Context Studio — OpenCode server plugin. Shells out to the ocs CLI."
+  "description": "OC Context Studio — OpenCode server plugin. Shells out to the ocstudio-cli CLI."
 }

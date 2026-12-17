@@ -25,19 +25,23 @@ debian/rules                   cargo build/test, install binaries, desktop, icon
 debian/changelog               version 0.1.0, distribution unstable
 debian/copyright               DEP-5, MIT
 debian/source/format           3.0 (native)
-debian/*.manpages, *.1         man pages for ocs and ocstudio
+debian/*.manpages, *.1         man pages for ocstudio-cli and ocstudio
 debian/lintian-overrides       embedded libyaml (static Rust binary)
 ```
+
+The CLI binary is named `ocstudio-cli` in Cargo, portable releases and Debian
+packages. This avoids the collision between the former Debian name `/usr/bin/ocs`
+and the unrelated `cscope` package.
 
 The package installs:
 
 ```
-/usr/bin/ocs
+/usr/bin/ocstudio-cli
 /usr/bin/ocstudio
 /usr/share/applications/ocstudio.desktop
 /usr/share/icons/hicolor/scalable/apps/ocstudio.svg
-/usr/share/man/man1/{ocs,ocstudio}.1.gz
-/usr/share/bash-completion/completions/ocs   # dynamic bootstrap
+/usr/share/man/man1/{ocstudio-cli,ocstudio}.1.gz
+/usr/share/bash-completion/completions/ocstudio-cli   # dynamic bootstrap
 ```
 
 `debian/rules` validates the generated desktop entry with
@@ -47,15 +51,19 @@ application and icon caches on install. CI extracts the built `.deb` and checks
 that the entry exists, points at `/usr/bin/ocstudio`, and validates.
 
 The completion file is not a static 47 KB script: it contains
-`source <(COMPLETE=bash /usr/bin/ocs)` so bash-completion calls the installed
-binary for live profile, skill, server and model names. Bump the CLI and the
-completion follows automatically.
+`source <(COMPLETE=bash /usr/bin/ocstudio-cli)` so bash-completion calls the
+installed binary for live profile, skill, server and model names. Bump the CLI
+and the completion follows automatically.
 
 ### Build locally
 
 ```sh
 # binary package (needs a Rust toolchain; -d skips the apt rustc/cargo check)
 dpkg-buildpackage -us -uc -b -d
+
+# Makefile shortcuts: build, or build and reinstall/upgrade the local package
+make deb-pkg
+make deb-install
 
 # source package
 dpkg-buildpackage -us -uc -S -d
@@ -85,7 +93,7 @@ Runs on pushes to `main`, on pull requests, and manually:
 3. `cargo clippy --workspace --all-targets --locked -- -D warnings`;
 4. `cargo test --workspace --locked`;
 5. `cargo build --workspace --release --locked`;
-6. smoke-test `ocs --help` and `ocstudio --help`;
+6. smoke-test `ocstudio-cli --help` and `ocstudio --help`;
 7. build the `.deb` and upload it as the `debian-package` artifact (kept 14
    days).
 

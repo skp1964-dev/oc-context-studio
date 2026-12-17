@@ -50,7 +50,7 @@ jobs:
 
       - name: Smoke test
         run: |
-          ./target/release/ocs --help > /dev/null
+          ./target/release/ocstudio-cli --help > /dev/null
           ./target/release/ocstudio --help | grep -q usage
 
   deb:
@@ -85,6 +85,14 @@ jobs:
           test -f "$entry"
           grep -qx 'Exec=/usr/bin/ocstudio' "$entry"
           desktop-file-validate "$entry"
+          test -x "$RUNNER_TEMP/deb/usr/bin/ocstudio-cli"
+          "$RUNNER_TEMP/deb/usr/bin/ocstudio-cli" --help > /dev/null
+          test ! -e "$RUNNER_TEMP/deb/usr/bin/ocs"
+          test ! -e "$RUNNER_TEMP/deb/usr/share/man/man1/ocs.1.gz"
+          test -f "$RUNNER_TEMP/deb/usr/share/man/man1/ocstudio-cli.1.gz"
+          completion="$RUNNER_TEMP/deb/usr/share/bash-completion/completions/ocstudio-cli"
+          test -f "$completion"
+          bash -n "$completion"
           test -f "$RUNNER_TEMP/deb/usr/share/icons/hicolor/scalable/apps/ocstudio.svg"
 
       - name: Collect artifacts

@@ -156,7 +156,7 @@ struct App {
     folder_rx: Option<Receiver<Option<PathBuf>>>,
     folder_picking: bool,
     launch_target: apply::LaunchTarget,
-    rune_available: bool,
+    desktop_available: bool,
     launcher: launcher::LauncherState,
     launch_rx: Option<Receiver<Result<String, String>>>,
     launching: bool,
@@ -198,7 +198,7 @@ impl App {
             folder_picking: false,
 
             launch_target: apply::LaunchTarget::OpenCode,
-            rune_available: apply::opencode_rune_bin().is_some(),
+            desktop_available: apply::opencode_desktop_bin().is_some(),
             launcher: launcher::LauncherState::default(),
             launch_rx: None,
             launching: false,
@@ -2084,7 +2084,7 @@ impl eframe::App for App {
         }
         if let Some(request) =
             self.launcher
-                .show(ctx, &self.profiles, &self.inv, self.rune_available)
+                .show(ctx, &self.profiles, &self.inv, self.desktop_available)
         {
             self.launch_target = request.target;
             self.start_launch(request);

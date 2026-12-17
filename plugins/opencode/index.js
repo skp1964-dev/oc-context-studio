@@ -1,22 +1,22 @@
 // OC Context Studio — OpenCode server plugin.
 //
-// A thin wrapper: every action shells out to the `ocs` CLI and renders the
+// A thin wrapper: every action shells out to the `ocstudio-cli` CLI and renders the
 // result. It is a plain ESM file with no SDK import, matching the shape the
 // installed OpenCode 2 server loads (a default export with `id` + `setup(ctx)`),
 // the same pattern the graphify plugin uses. OpenCode 1 (1.3.4+) would read the
 // `server()` form instead; we keep a no-op one for completeness.
 //
 // Binary discovery order: plugin `options.ocsBin` (written by
-// `ocs plugin register-opencode`), the `OCSTUDIO_BIN` env var, then `ocs` on
-// PATH.
+// `ocstudio-cli plugin register-opencode`), `OCSTUDIO_CLI_BIN`, the legacy
+// `OCSTUDIO_BIN`, then `ocstudio-cli` on PATH.
 
 import { execFileSync } from "node:child_process";
 
 function ocsBin(ctx) {
-  return ctx?.options?.ocsBin || process.env.OCSTUDIO_BIN || "ocs";
+  return ctx?.options?.ocsBin || process.env.OCSTUDIO_CLI_BIN || process.env.OCSTUDIO_BIN || "ocstudio-cli";
 }
 
-// Run `ocs <args...>` and return its combined stdout as a string. Throws with a
+// Run `ocstudio-cli <args...>` and return its combined stdout as a string. Throws with a
 // readable message on failure (including the non-zero-exit stderr).
 function runOcs(ctx, args) {
   const bin = ocsBin(ctx);
@@ -27,11 +27,11 @@ function runOcs(ctx, args) {
     }).trim();
   } catch (err) {
     const detail = err?.stderr ? String(err.stderr).trim() : String(err?.message || err);
-    throw new Error(`ocs ${args.join(" ")} failed: ${detail}`);
+    throw new Error(`ocstudio-cli ${args.join(" ")} failed: ${detail}`);
   }
 }
 
-// Tool definitions: one per `ocs` subcommand, with a JSON Schema input. The
+// Tool definitions: one per `ocstudio-cli` subcommand, with a JSON Schema input. The
 // `args` builder maps the tool input to an argv list.
 const TOOLS = [
   {

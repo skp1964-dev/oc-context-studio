@@ -151,7 +151,7 @@ impl LauncherState {
         ctx: &egui::Context,
         profiles: &[Profile],
         inventory: &Inventory,
-        rune_available: bool,
+        desktop_available: bool,
     ) -> Option<LaunchRequest> {
         if !self.open {
             return None;
@@ -194,14 +194,14 @@ impl LauncherState {
                     target_changed |= ui
                         .radio_value(&mut self.target, LaunchTarget::OpenCode, "Terminal")
                         .changed();
-                    ui.add_enabled_ui(rune_available, |ui| {
+                    ui.add_enabled_ui(desktop_available, |ui| {
                         target_changed |= ui
-                            .radio_value(&mut self.target, LaunchTarget::OpenCodeRune, "Rune")
+                            .radio_value(&mut self.target, LaunchTarget::OpenCodeDesktop, "Desktop")
                             .changed();
                     });
                     ui.separator();
-                    if self.target == LaunchTarget::OpenCodeRune {
-                        ui.label("Rune opens the selected session in the desktop app.")
+                    if self.target == LaunchTarget::OpenCodeDesktop {
+                        ui.label("Desktop opens the selected session in the app.")
                             .on_hover_text("Profile overlays are applied through the OpenCode service before the deep link opens.");
                     } else {
                         ui.label("Terminal uses the shared OpenCode service.")

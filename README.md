@@ -13,7 +13,7 @@ After the first cleanup pass on this machine: **250 advertised skills (~22.3k to
 46 denied in config, 28 of 37 MCP servers disabled**.
 
 ```
-ocs        CLI: scan, doctor, profile, budget, apply, launch
+ocstudio-cli        CLI: scan, doctor, profile, budget, apply, launch, mcp serve
 ocstudio   GUI: profile editor, inventory, budget meter, project/session launcher
 ```
 
@@ -28,9 +28,13 @@ ocstudio   GUI: profile editor, inventory, budget meter, project/session launche
   models, then everything `opencode models` reports.
 - **Test a model** with one click: a tiny prompt through a deny-all probe config
   proves the credential and model id work, and reports latency, tokens and cost.
-- **Onboard skills and MCP servers** from a local path, an HTTPS URL, a GitHub
-  repository or an OpenCode HTTP catalog into a managed library, then enable
-  them per profile; export managed servers to the global config on demand.
+- **Onboard or create skills** and register MCP servers: install a skill from a
+  local path, an HTTPS URL, a GitHub repository or an OpenCode HTTP catalog, or
+  scaffold a new `SKILL.md` from the CLI, into a managed library; enable items
+  per profile and export managed servers to the global config on demand.
+- **Expose capabilities to agents** with `ocstudio-cli mcp serve`: an MCP stdio
+  server discovers tools for inventory, profiles, skills, MCP servers, budgets
+  and model tests; `--read-only` limits it to inspection.
 - **Profiles** are plain JSON: a set of skill IDs, a set of MCP servers, a model
   and a context window. Everything not listed is denied.
 - **Session-aware launcher** browses OpenCode projects and sessions through the
@@ -56,23 +60,27 @@ ocstudio   GUI: profile editor, inventory, budget meter, project/session launche
 From the [latest release](https://github.com/skp1964-dev/oc-context-studio/releases):
 
 ```sh
-# Debian / Ubuntu: binaries, man pages and a menu entry + icon
+# Debian / Ubuntu: ocstudio-cli, ocstudio, man pages and a menu entry + icon
 sudo apt install ./oc-context-studio_<version>_amd64.deb
+# The CLI is named ocstudio-cli in Debian, Cargo, and portable installs.
 # after installing, launch "OC Context Studio" from the Development menu
 
 # portable tarball
 tar xzf oc-context-studio-<version>-linux-x86_64.tar.gz
-install -m755 oc-context-studio-<version>-linux-x86_64/{ocs,ocstudio} ~/.local/bin/
+install -m755 oc-context-studio-<version>-linux-x86_64/{ocstudio-cli,ocstudio} ~/.local/bin/
 ```
 
 From source:
 
 ```sh
 cargo build --release
-make install          # ocs + ocstudio into ~/.local/bin
+make install          # ocstudio-cli + ocstudio into ~/.local/bin
 make install-desktop  # menu entry + icon
-make install-completions  # bash completion for ocs (also done by make install)
+make install-completions  # bash completion for ocstudio-cli (also done by make install)
 ```
+
+Older source installs may leave `~/.local/bin/ocs`. Check that it is the old
+OC Context Studio binary before removing it; `ocs` is also used by cscope.
 
 Requires Rust, and for the GUI the usual X11/Wayland + OpenGL dev libraries
 (`libx11`, `libxkbcommon`, `libgl`). The core and CLI have no GUI dependencies.
@@ -90,14 +98,16 @@ mise install
 mise tasks
 mise run build
 mise run test
-mise run run -- --help       # ocs CLI
+mise run run -- --help       # ocstudio-cli CLI
 mise run run-gui             # ocstudio GUI (requires a display)
 ```
 
 `mise run lint` follows the CI Clippy checks, `mise run fmt` formats all
-workspace crates, and `mise run package` builds the Debian binary package
-(see `docs/PACKAGING.md` for prerequisites). `mise run clean` removes only
-Cargo build artifacts. For dependencies, specify a workspace package, e.g.
+workspace crates, and `mise run package` builds the Debian binary package. Use
+`mise run rebuild-deb` to rebuild it and `mise run reinstall-deb` to reinstall
+the built package with apt (which prompts for sudo access). See
+`docs/PACKAGING.md` for prerequisites. `mise run clean` removes only Cargo
+build artifacts. For dependencies, specify a workspace package, e.g.
 `mise run add -- --package ocstudio-core <dependency>`.
 
 `prj doctor` requires a version of prj that supports virtual Cargo
@@ -107,23 +117,23 @@ adopt an existing project.
 ## Quick start
 
 ```sh
-ocs scan                       # what is in the context, and what it costs
-ocs doctor                     # what is wrong
-ocs measure                    # real MCP instruction cost
-ocs profile new lean --preset lean
-ocs profile new work --preset full
-ocs budget work
-ocs apply work                 # agent + runtime dir
-ocs launch work                # private server, isolated config
+ocstudio-cli scan                       # what is in the context, and what it costs
+ocstudio-cli doctor                     # what is wrong
+ocstudio-cli measure                    # real MCP instruction cost
+ocstudio-cli profile new lean --preset lean
+ocstudio-cli profile new work --preset full
+ocstudio-cli budget work
+ocstudio-cli apply work                 # agent + runtime dir
+ocstudio-cli launch work                # private server, isolated config
 ocstudio                       # or use the GUI
 ```
 
 Selective edits:
 
 ```sh
-ocs profile set work --add-skill kicad --add-mcp context7 --rm-mcp gi
-ocs profile set work --window 32000 --model deepseek/deepseek-flash
-ocs launch work -- --continue
+ocstudio-cli profile set work --add-skill kicad --add-mcp context7 --rm-mcp gi
+ocstudio-cli profile set work --window 32000 --model deepseek/deepseek-flash
+ocstudio-cli launch work -- --continue
 ```
 
 ## Data layout
@@ -139,7 +149,7 @@ ocs launch work -- --continue
 ~/.config/opencode/agents/ocstudio-<name>.md   # generated soft agent
 ```
 
-Generated files are named `ocstudio-*`; `ocs revert <name>` removes them.
+Generated files are named `ocstudio-*`; `ocstudio-cli revert <name>` removes them.
 Profiles themselves are never deleted unless you ask.
 
 ## How the context savings work
@@ -176,11 +186,11 @@ Broad denies first, allows last (last match wins). The plan separates:
 - `runtime/` is generated; delete it freely.
 - The GUI never edits `opencode.jsonc` in place: it writes its own agent files
   and runtime directories.
-- `ocs apply` is idempotent.
+- `ocstudio-cli apply` is idempotent.
 
 ## Notes / limits
 
-- MCP instruction cost is measured on demand (`ocs measure` or the GUI button)
+- MCP instruction cost is measured on demand (`ocstudio-cli measure` or the GUI button)
   and cached; unmeasured servers fall back to 120 tokens. Skills and instruction
   files are exact.
 - A profile's `skills` list is an allowlist; the inventory still scans the full
@@ -194,7 +204,8 @@ Broad denies first, allows last (last match wins). The plan separates:
 
 - [`docs/DESIGN.md`](docs/DESIGN.md) — architecture, OpenCode mechanics, failure modes.
 - [`docs/USERGUIDE+TUTORIAL.md`](docs/USERGUIDE+TUTORIAL.md) — install, tutorials, CLI reference.
-- [`docs/PLUGINS.md`](docs/PLUGINS.md) — plugin surfaces (OpenCode + Rune) and the `ocs plugin` CLI.
+- [`docs/AGENT_API.md`](docs/AGENT_API.md) — MCP server tool catalog and HTTP/REST analysis.
+- [`docs/PLUGINS.md`](docs/PLUGINS.md) — plugin surfaces (OpenCode + Desktop) and the `ocstudio-cli plugin` CLI.
 - [`docs/PACKAGING.md`](docs/PACKAGING.md) — Debian package, CI and releases.
 - [`AGENTS.md`](AGENTS.md) — build/test notes and invariants for coding agents.
 
@@ -218,3 +229,5 @@ make uninstall-autostart
 - Model-aware guard: refuse to launch when the fixed prompt exceeds the model
   window, and suggest the lean preset.
 - Optional `inherit_plugins` for profile launches.
+- Optional localhost Streamable HTTP MCP transport for agents that cannot use
+  stdio; a REST facade remains a separate non-MCP integration.

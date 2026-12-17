@@ -4,7 +4,7 @@ OC Context Studio keeps OpenCode's fixed prompt small and task-shaped. You
 define **profiles** (which skills and MCP servers a session may see), see what
 each one costs in tokens, and launch or switch with one action.
 
-- CLI: `ocs`
+- CLI: `ocstudio-cli`
 - GUI: `ocstudio`
 
 ![Skills tab](screenshot-skills.png)
@@ -14,31 +14,35 @@ each one costs in tokens, and launch or switch with one action.
 From the latest GitHub release:
 
 ```sh
-# Debian / Ubuntu: installs /usr/bin/ocs, /usr/bin/ocstudio, desktop file, man pages
+# Debian / Ubuntu: installs /usr/bin/ocstudio-cli, /usr/bin/ocstudio, desktop file, man pages
 sudo apt install ./oc-context-studio_<version>_amd64.deb
 # launch "OC Context Studio" from the system menu (Development section)
 
 # portable tarball
 tar xzf oc-context-studio-<version>-linux-x86_64.tar.gz
-install -m755 oc-context-studio-<version>-linux-x86_64/{ocs,ocstudio} ~/.local/bin/
+install -m755 oc-context-studio-<version>-linux-x86_64/{ocstudio-cli,ocstudio} ~/.local/bin/
 ```
 
 From this repository:
 
 ```sh
 cargo build --release
-make install                 # ~/.local/bin/ocs and ~/.local/bin/ocstudio
+make install                 # ~/.local/bin/ocstudio-cli and ~/.local/bin/ocstudio
 make install-desktop         # menu entry + icon
-make install-completions     # bash completion for ocs
+make install-completions     # bash completion for ocstudio-cli
 make install-autostart       # also start the GUI on login (optional)
 ```
 
+Upgrading an older source install may leave `~/.local/bin/ocs`. Verify it is
+the previous OC Context Studio CLI before removing it, since cscope also uses
+that command name.
+
 `make install` enables **dynamic** bash completion automatically: it writes a
-small bootstrap to `~/.local/share/bash-completion/completions/ocs` that calls
-`COMPLETE=bash ocs`, so completions stay correct after upgrades and include live
+small bootstrap to `~/.local/share/bash-completion/completions/ocstudio-cli` that calls
+`COMPLETE=bash ocstudio-cli`, so completions stay correct after upgrades and include live
 values:
 
-- profile names (`ocs apply <TAB>`, `ocs profile set <TAB>`)
+- profile names (`ocstudio-cli apply <TAB>`, `ocstudio-cli profile set <TAB>`)
 - skill IDs (`--add-skill`, `--rm-skill`)
 - MCP server names (`--add-mcp`, `--rm-mcp`, `--hard-off`, `mcp export/remove`)
 - recent and detected models (`--model`, `test-model`)
@@ -50,14 +54,14 @@ just the completion file:
 ```sh
 make install-completions
 # equivalent manual bootstrap:
-printf '%s\n' 'source <(COMPLETE=bash '"$HOME"'/.local/bin/ocs)' \
-  > ~/.local/share/bash-completion/completions/ocs
+printf '%s\n' 'source <(COMPLETE=bash '"$HOME"'/.local/bin/ocstudio-cli)' \
+  > ~/.local/share/bash-completion/completions/ocstudio-cli
 ```
 
 Static scripts are still available for any shell:
 
 ```sh
-ocs completions bash   # bash, zsh, fish, powershell, elvish
+ocstudio-cli completions bash   # bash, zsh, fish, powershell, elvish
 ```
 
 Requirements: Rust 1.81+, and for the GUI the usual X11/Wayland + OpenGL
@@ -84,7 +88,7 @@ Profiles are plain JSON in `~/.config/ocstudio/profiles/`. Nothing is hidden.
 ### Step 1 — look at the damage
 
 ```sh
-ocs scan
+ocstudio-cli scan
 ```
 
 ```
@@ -94,10 +98,10 @@ mcp servers: 37 (9 enabled, 9 measured)
 instructions: ~620 tokens (1 files)
 ```
 
-`ocs doctor` explains what is wrong:
+`ocstudio-cli doctor` explains what is wrong:
 
 ```sh
-ocs doctor
+ocstudio-cli doctor
 ```
 
 Typical output: large catalog, compatibility roots, long descriptions, a fixed
@@ -106,9 +110,9 @@ prompt that cannot fit 32k.
 ### Step 2 — measure the MCP servers
 
 ```sh
-ocs measure                 # enabled servers
-ocs measure --all           # include disabled ones
-ocs measure --server context7 --server codegraph
+ocstudio-cli measure                 # enabled servers
+ocstudio-cli measure --all           # include disabled ones
+ocstudio-cli measure --server context7 --server codegraph
 ```
 
 ```
@@ -125,9 +129,9 @@ budget moved after measuring. Results are cached in
 ### Step 3 — create profiles
 
 ```sh
-ocs profile new lean --preset lean
-ocs profile new work --preset full
-ocs profile list
+ocstudio-cli profile new lean --preset lean
+ocstudio-cli profile new work --preset full
+ocstudio-cli profile list
 ```
 
 `lean` selects `opencode`, `report`, `find-skills` and no servers.
@@ -137,8 +141,8 @@ server.
 ### Step 4 — check the budget
 
 ```sh
-ocs budget lean
-ocs budget work
+ocstudio-cli budget lean
+ocstudio-cli budget work
 ```
 
 ```
@@ -156,8 +160,8 @@ profile.
 ### Step 5 — apply and launch
 
 ```sh
-ocs apply work
-ocs launch work
+ocstudio-cli apply work
+ocstudio-cli launch work
 ```
 
 `apply` writes:
@@ -180,7 +184,7 @@ and choose `ocstudio-work`. No restart is needed.
 ### Step 6 — verify it worked
 
 ```sh
-ocs budget work
+ocstudio-cli budget work
 ```
 
 and in OpenCode:
@@ -220,13 +224,13 @@ servers disabled in the global config — they are still listed so a profile can
 turn them back on.
 - **Instructions tab** — files merged into every request with token counts;
   add extra files per profile.
-- **Findings tab** — the same checks as `ocs doctor`.
+- **Findings tab** — the same checks as `ocstudio-cli doctor`.
 - **Bottom bar** — budget vs window with a colored bar and the breakdown.
 
 ### Launching projects and sessions
 
 **Launch…** opens the session browser. Projects and sessions load in the
-background from the same OpenCode service used by Rune. Recent projects appear
+background from the same OpenCode service used by Desktop. Recent projects appear
 first; global, temporary and missing directories are hidden unless **Show
 archived, global and missing projects** is enabled. Select a project to see its
 sessions, then choose a session or **+ New session**. **Include child sessions**
@@ -241,9 +245,9 @@ and session titles/directories.
   applied to the child, not the parent.
 - **Strict terminal isolation** is available only for new terminal sessions with
   a profile. It uses the profile runtime config and `--standalone`; it does not
-  target Rune or change an existing session.
+  target Desktop or change an existing session.
 
-Terminal uses the shared OpenCode service. Rune opens the selected session via a
+Terminal uses the shared OpenCode service. Desktop opens the selected session via a
 validated deep link. Project/session requests and launch preparation run off the
 render thread. Applying a profile to a busy session takes effect at its next
 step boundary. Keyboard shortcuts: `/` focuses the filter, Up/Down moves the
@@ -271,8 +275,8 @@ three recents stay visible while you browse the full list.
 `Use provider default` clears the model so the session keeps whatever the
 session/model selector chose. The list is filtered as you type.
 
-Recents are shared with the CLI: `ocs profile set ... --model` and `ocs apply`
-also record them. Inspect them with `ocs models --recent`.
+Recents are shared with the CLI: `ocstudio-cli profile set ... --model` and `ocstudio-cli apply`
+also record them. Inspect them with `ocstudio-cli models --recent`.
 
 ### Test connection
 
@@ -296,7 +300,7 @@ seconds on slow providers.
 The same check is available from the shell:
 
 ```sh
-ocs test-model console-deepseek/deepseek-flash
+ocstudio-cli test-model console-deepseek/deepseek-flash
 ```
 
 ![Model connection test](screenshot-test-connection.png)
@@ -311,14 +315,14 @@ top bar sets that directory; the tooltip shows the current value.
 
 ## 5. Recipes
 
-Copy these as starting points and adjust with `ocs profile set`.
+Copy these as starting points and adjust with `ocstudio-cli profile set`.
 
 ### 32k local model
 
 ```sh
-ocs profile new tiny --preset lean
-ocs profile set tiny --window 32000 --model ollama/qwen3:8b
-ocs budget tiny
+ocstudio-cli profile new tiny --preset lean
+ocstudio-cli profile set tiny --window 32000 --model ollama/qwen3:8b
+ocstudio-cli budget tiny
 ```
 
 Keep 3–5 skills and zero MCP servers. Add only the server whose instructions you
@@ -327,8 +331,8 @@ measured and need.
 ### Embedded / firmware
 
 ```sh
-ocs profile new embedded --preset lean
-ocs profile set embedded \
+ocstudio-cli profile new embedded --preset lean
+ocstudio-cli profile set embedded \
   --add-skill esp-idf --add-skill zephyr-core --add-skill domain-embedded \
   --add-mcp espressif-docs --add-mcp context7 \
   --window 64000
@@ -337,8 +341,8 @@ ocs profile set embedded \
 ### Web / API
 
 ```sh
-ocs profile new web --preset lean
-ocs profile set web \
+ocstudio-cli profile new web --preset lean
+ocstudio-cli profile set web \
   --add-skill axum-rust --add-skill api-design --add-skill postgres-best-practices \
   --add-skill jwt-handling --add-mcp context7 --add-mcp gh_grep
 ```
@@ -346,8 +350,8 @@ ocs profile set web \
 ### CAD / BIM
 
 ```sh
-ocs profile new cad --preset lean
-ocs profile set cad \
+ocstudio-cli profile new cad --preset lean
+ocstudio-cli profile set cad \
   --add-skill kicad --add-skill freecad --add-skill ifc --add-skill bim \
   --add-mcp kicad-mcp --add-mcp freecad --add-mcp ifc
 ```
@@ -358,8 +362,8 @@ check the budget.
 ### Documents / books
 
 ```sh
-ocs profile new books --preset lean
-ocs profile set books \
+ocstudio-cli profile new books --preset lean
+ocstudio-cli profile set books \
   --add-skill pdf --add-skill epub --add-skill ebook2pdf \
   --add-mcp pdf-toolbox --add-mcp epub
 ```
@@ -369,7 +373,7 @@ ocs profile set books \
 OC Context Studio can install skills and register MCP servers for you. Everything
 goes into a managed library under `~/.config/ocstudio/library/`; **the global
 OpenCode config is never edited**. Managed items are available to profiles
-launched by OC Context Studio (`ocs launch` / the GUI's Launch), where they are
+launched by OC Context Studio (`ocstudio-cli launch` / the GUI's Launch), where they are
 selected like any other skill or server. Default OpenCode sessions and soft
 agents do not see them.
 
@@ -394,15 +398,28 @@ not advertise it.
 CLI:
 
 ```sh
-ocs skill add /home/me/skills/review
-ocs skill add github:owner/repo/skills/review --id review
-ocs skill add https://example.com/skills/review/SKILL.md
-ocs skill list
-ocs skill remove review
+ocstudio-cli skill add /home/me/skills/review
+ocstudio-cli skill add github:owner/repo/skills/review --id review
+ocstudio-cli skill add https://example.com/skills/review/SKILL.md
+ocstudio-cli skill list
+ocstudio-cli skill remove review
 ```
 
-The new skill is selected automatically in the current profile (the GUI marks it
-unsaved; Save applies it).
+To create a new skill and install its starter `SKILL.md` in the managed library:
+
+```sh
+ocstudio-cli skill new review --description "Use when reviewing code changes"
+```
+
+`skill new` writes `~/.config/ocstudio/library/skills/review/SKILL.md`; `skill
+create` aliases `skill new` and `skill install` aliases `skill add`. The starter
+has the required `name` and `description` frontmatter plus sections to fill in.
+It is not selected in a profile automatically, so add it with `profile set
+<profile> --add-skill review` and re-apply the profile. The GUI's **Add skill…**
+dialog installs existing skills; new scaffolds are created from the CLI.
+
+The new skill is selected automatically in the current profile when installed
+through the GUI (the GUI marks it unsaved; Save applies it).
 
 ![Onboarding a skill](screenshot-onboard.png)
 
@@ -422,12 +439,12 @@ writes configuration. Managed servers appear in the inventory with a green
 CLI:
 
 ```sh
-ocs mcp add-remote context7 --url https://mcp.context7.com/mcp
-ocs mcp add-remote private --url https://mcp.example.com/mcp \
+ocstudio-cli mcp add-remote context7 --url https://mcp.context7.com/mcp
+ocstudio-cli mcp add-remote private --url https://mcp.example.com/mcp \
   --header 'Authorization=Bearer {env:MCP_TOKEN}'
-ocs mcp add-local my-server --env API_KEY={env:API_KEY} -- npx -y @scope/server
-ocs mcp list
-ocs mcp remove my-server
+ocstudio-cli mcp add-local my-server --env API_KEY={env:API_KEY} -- npx -y @scope/server
+ocstudio-cli mcp list
+ocstudio-cli mcp remove my-server
 ```
 
 For local commands, arguments are split on spaces; quoting is not interpreted.
@@ -438,9 +455,9 @@ Managed servers are profile-only by default. To make one known to plain
 OpenCode as well:
 
 ```sh
-ocs mcp export my-server              # adds it disabled (no context cost)
-ocs mcp export my-server --enable     # adds it enabled
-ocs mcp export my-server --force      # replace an existing entry
+ocstudio-cli mcp export my-server              # adds it disabled (no context cost)
+ocstudio-cli mcp export my-server --enable     # adds it enabled
+ocstudio-cli mcp export my-server --force      # replace an existing entry
 ```
 
 The editor writes only `mcp.servers.<name>` in `opencode.jsonc`, preserves
@@ -450,92 +467,123 @@ default: the server is listed but does not connect or add instructions until you
 enable it or select it in a profile. In the GUI, managed servers have a small
 `export` button in the MCP tab.
 
+### Use ocstudio from agents (MCP server)
+
+`ocstudio-cli mcp serve` runs ocstudio as an MCP server on stdio. Agents that
+support local MCP servers can discover and call tools for inventory, profiles,
+skills, managed MCP servers, budgets and model tests.
+
+Add it to a profile:
+
+```sh
+ocstudio-cli mcp add-local ocstudio -- ocstudio-cli mcp serve
+ocstudio-cli profile set <profile> --add-mcp ocstudio
+ocstudio-cli apply <profile>
+```
+
+Tool names are prefixed by the MCP server name (for example `ocstudio_scan`).
+Use `ocstudio-cli mcp serve --read-only` to expose only inspection tools.
+Interactive launch, project/session browsing and plugin management stay in the
+CLI. The full tool catalog and the HTTP/REST analysis are in
+[AGENT_API.md](AGENT_API.md).
+
+To make the server visible to plain OpenCode sessions too:
+
+```sh
+ocstudio-cli mcp export ocstudio --enable
+```
+
 ## 7. CLI reference
 
 ```
-ocs completions <bash|zsh|fish|powershell|elvish>   # static script
-# dynamic bash: source <(COMPLETE=bash ocs)
-ocs scan [--json] [--cwd DIR]
-ocs doctor [PROFILE] [--cwd DIR]
-ocs models [--recent] [--refresh] [--json]
-ocs skill add SOURCE [--id ID] [--force]
-ocs skill list
-ocs skill remove ID
-ocs mcp add-remote NAME --url URL [--header K=V]... [--force]
-ocs mcp add-local NAME [--env K=V]... [--cwd DIR] [--force] -- CMD [ARGS...]
-ocs mcp export NAME [--enable] [--force]
-ocs mcp list
-ocs mcp remove NAME
-ocs test-model <provider/model>
-ocs measure [--all] [--server NAME]... [--timeout SECS] [--json] [--cwd DIR]
-ocs budget PROFILE [--json] [--cwd DIR]
-ocs apply PROFILE
-ocs launch PROFILE [--directory DIR] [-- OPENCODE ARGS...]
-ocs projects [--all] [--json]
-ocs sessions [--project ID] [--cwd DIR] [--limit N] [--all] [--children] [--json]
-ocs launch --session ID [--profile NAME] [--use-rune] [--choose]
-ocs profile unapply --session ID
-ocs revert PROFILE
-ocs profile list
-ocs profile new NAME [--preset full|lean|empty] [--from PROFILE]
-ocs profile show NAME
-ocs profile delete NAME
-ocs profile set NAME [--add-skill ID]... [--rm-skill ID]...
+ocstudio-cli completions <bash|zsh|fish|powershell|elvish>   # static script
+# dynamic bash: source <(COMPLETE=bash ocstudio-cli)
+ocstudio-cli scan [--json] [--cwd DIR]
+ocstudio-cli doctor [PROFILE] [--cwd DIR]
+ocstudio-cli models [--recent] [--refresh] [--json]
+ocstudio-cli skill add SOURCE [--id ID] [--force]
+ocstudio-cli skill new ID --description TEXT [--force]
+ocstudio-cli skill list
+ocstudio-cli skill remove ID
+ocstudio-cli mcp add-remote NAME --url URL [--header K=V]... [--force]
+ocstudio-cli mcp add-local NAME [--env K=V]... [--cwd DIR] [--force] -- CMD [ARGS...]
+ocstudio-cli mcp serve [--read-only]
+ocstudio-cli mcp export NAME [--enable] [--force]
+ocstudio-cli mcp list
+ocstudio-cli mcp remove NAME
+ocstudio-cli test-model <provider/model>
+ocstudio-cli measure [--all] [--server NAME]... [--timeout SECS] [--json] [--cwd DIR]
+ocstudio-cli budget PROFILE [--json] [--cwd DIR]
+ocstudio-cli apply PROFILE
+ocstudio-cli launch PROFILE [--directory DIR] [-- OPENCODE ARGS...]
+ocstudio-cli projects [--all] [--json]
+ocstudio-cli sessions [--project ID] [--cwd DIR] [--limit N] [--all] [--children] [--json]
+ocstudio-cli launch --session ID [--profile NAME] [--use-desktop] [--choose]
+ocstudio-cli profile unapply --session ID
+ocstudio-cli revert PROFILE
+ocstudio-cli profile list
+ocstudio-cli profile new NAME [--preset full|lean|empty] [--from PROFILE]
+ocstudio-cli profile show NAME
+ocstudio-cli profile delete NAME
+ocstudio-cli profile set NAME [--add-skill ID]... [--rm-skill ID]...
                        [--add-mcp NAME]... [--rm-mcp NAME]...
                        [--hard-off NAME]... [--model P/M] [--window N]
                        [--description TEXT]
-ocs plugin status [--json]
-ocs plugin register-opencode [--scope global|project] [--package SPEC] [--force] [--dry-run]
-ocs plugin unregister-opencode
-ocs plugin register-rune [--dir PATH] [--target PATH]
-ocs plugin unregister-rune
-ocs plugin doctor
-ocs plugin-handshake
+ocstudio-cli plugin status [--json]
+ocstudio-cli plugin register-opencode [--scope global|project] [--package SPEC] [--force] [--dry-run]
+ocstudio-cli plugin unregister-opencode
+ocstudio-cli plugin register-desktop [--dir PATH] [--target PATH]
+ocstudio-cli plugin unregister-desktop
+ocstudio-cli plugin doctor
+ocstudio-cli plugin-handshake
 ```
+
+The former `--use-rune`, `register-rune` and `unregister-rune` names remain
+accepted aliases.
 
 Examples:
 
 ```sh
-ocs profile set work --rm-skill azure-ai --add-skill kicad
-ocs profile set work --window 200000 --model deepseek/deepseek-v4-pro
-ocs launch work -- --continue
-ocs launch work --directory ~/code/work -- --continue
-ocs scan --json | jq '.servers[] | select(.measured)'
+ocstudio-cli profile set work --rm-skill azure-ai --add-skill kicad
+ocstudio-cli profile set work --window 200000 --model deepseek/deepseek-v4-pro
+ocstudio-cli launch work -- --continue
+ocstudio-cli launch work --directory ~/code/work -- --continue
+ocstudio-cli scan --json | jq '.servers[] | select(.measured)'
 ```
 
 Exit codes: `0` success, `1` error (message on stderr).
 
 ### Plugin surfaces
 
-The studio ships two thin JS plugin surfaces that shell out to `ocs`:
+The studio ships two thin JS plugin surfaces that shell out to `ocstudio-cli`:
 
 - **OpenCode plugin** (`plugins/opencode`) — registers an `/ocstudio` command
   plus tools (`ocstudio_profile_list`, `ocstudio_budget`, `ocstudio_apply_profile`,
   …) in the OpenCode server.
-- **Rune plugin** (`plugins/rune`) — adds an "OC Context Studio" palette command,
-  keybind and panel to the opencode-rune desktop client.
+- **Desktop plugin** (`plugins/desktop`) — adds an "OC Context Studio" palette command,
+  keybind and panel to the OpenCode Desktop client.
 
-Register them with the `ocs plugin` commands above. `register-opencode` writes an
+Register them with the `ocstudio-cli plugin` commands above. `register-opencode` writes an
 entry into your real `~/.config/opencode/opencode.jsonc` (backed up first, never
-rewriting the rest of the file); `register-rune` copies the plugin folder into
-`~/.config/ocstudio/runtime/rune-plugins/ocstudio` and records the `ocs` path for
-it. `ocs plugin doctor` checks both registrations and binary discoverability.
+rewriting the rest of the file); `register-desktop` copies the plugin folder into
+`~/.config/ocstudio/runtime/desktop-plugins/ocstudio` and records the `ocstudio-cli` path for
+it. `ocstudio-cli plugin doctor` checks both registrations and binary discoverability.
 
 ```sh
-ocs plugin register-opencode
-ocs plugin register-rune     # then restart Rune and run /ocstudio
-ocs plugin status            # what's registered and where
-ocs plugin doctor            # consistency + discoverability checks
+ocstudio-cli plugin register-opencode
+ocstudio-cli plugin register-desktop     # then restart Desktop and run /ocstudio
+ocstudio-cli plugin status            # what's registered and where
+ocstudio-cli plugin doctor            # consistency + discoverability checks
 ```
 
-`ocs plugin-handshake` returns a machine-readable `{version, commands}` contract
+`ocstudio-cli plugin-handshake` returns a machine-readable `{version, commands}` contract
 so the plugins can detect schema drift.
 
 ## 8. Per-session switching without launching
 
 The soft agent is the fastest path:
 
-1. `ocs apply lean`
+1. `ocstudio-cli apply lean`
 2. In OpenCode, press Tab or `/agent` and pick `ocstudio-lean`.
 
 The next model step recomputes the skill list and MCP tool snapshot. Unselected
@@ -544,20 +592,20 @@ instruction files remain, and the conversation stays.
 
 This is the mechanism to use when a session is already open and the model starts
 to struggle. You can also apply a profile to a live session from the CLI, then
-open it in the terminal or Rune:
+open it in the terminal or Desktop:
 
 ```sh
-ocs projects
-ocs sessions --project <project-id>
-ocs launch --session <session-id> --profile lean
-ocs profile unapply --session <session-id>
+ocstudio-cli projects
+ocstudio-cli sessions --project <project-id>
+ocstudio-cli launch --session <session-id> --profile lean
+ocstudio-cli profile unapply --session <session-id>
 ```
 
 Applying a profile updates the session's permissions through the OpenCode
 service. Existing foreign permission rules are preserved; unapply removes only
 the rules OC Context Studio recorded. This hides unselected skills and MCP tools
 on the next step but does not disconnect MCP servers or change the model or
-instruction files. The profile-first `ocs launch PROFILE` path remains the
+instruction files. The profile-first `ocstudio-cli launch PROFILE` path remains the
 isolated runtime launch for a new process.
 
 ## 9. Files and state
@@ -577,13 +625,13 @@ isolated runtime launch for a new process.
 | `~/.config/opencode/backups/<timestamp>/` | pre-cleanup backups |
 
 Everything generated is named `ocstudio-*` or lives under
-`~/.config/ocstudio/runtime`. `ocs revert <name>` removes the agent and runtime
-directory; `ocs profile delete <name>` also removes the profile definition.
+`~/.config/ocstudio/runtime`. `ocstudio-cli revert <name>` removes the agent and runtime
+directory; `ocstudio-cli profile delete <name>` also removes the profile definition.
 
 ## 10. Troubleshooting
 
 **A 32k model still refuses to start.**
-Run `ocs budget <profile>`. If the total is near the window, remove skills and
+Run `ocstudio-cli budget <profile>`. If the total is near the window, remove skills and
 servers, or use `lean`. Remember that MCP costs only drop after measuring
 unmeasured servers.
 
@@ -595,9 +643,9 @@ remove it from the profile's `skills` list.
 **MCP tools are still visible after a soft apply.**
 Check that the session is on the `ocstudio-*` agent. Existing sessions keep the
 agent chosen when they were created. Use `/agent` or start a new session; use
-`ocs launch` for hard isolation.
+`ocstudio-cli launch` for hard isolation.
 
-**`ocs launch` opened a different model.**
+**`ocstudio-cli launch` opened a different model.**
 The launch pre-creates a session carrying the profile model/agent and passes
 `--session`, which fixes the TUI's last-used-model behaviour. If the model still
 shows as unavailable, its provider is not in `~/.config/ocstudio/runtime/<profile>/opencode.jsonc`;
@@ -642,7 +690,7 @@ the backup directory).
 
 **Do onboarded skills and MCP servers affect my normal OpenCode sessions?**
 No. They live in `~/.config/ocstudio/library` and are added only to profile
-runtime configs. `ocs launch` and the GUI's Launch see them; the global config,
+runtime configs. `ocstudio-cli launch` and the GUI's Launch see them; the global config,
 default sessions and soft agents do not.
 
 **Do profiles share credentials and sessions?**
@@ -655,7 +703,7 @@ reports long ones; trimming is a deliberate edit with a backup, not a bulk
 rewrite.
 
 **Can I use the same profile in two terminals?**
-Yes, with `ocs launch`; each launch starts a private server. Soft agents are
+Yes, with `ocstudio-cli launch`; each launch starts a private server. Soft agents are
 per session and can differ in the same project.
 
 **What about plugins?**
@@ -664,6 +712,6 @@ A hard launch replaces the config directory, so plugins under
 them.
 
 **Uninstall.**
-`make uninstall-autostart`, remove `~/.local/bin/ocs` and
+`make uninstall-autostart`, remove `~/.local/bin/ocstudio-cli` and
 `~/.local/bin/ocstudio`, and delete `~/.config/ocstudio`. Generated
-`ocstudio-*` agents can be removed with `ocs revert` before deleting the app.
+`ocstudio-*` agents can be removed with `ocstudio-cli revert` before deleting the app.

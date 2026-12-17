@@ -43,5 +43,6 @@ Description: context profile manager for OpenCode
  (no context cost and no connections for unselected servers).
  .
  The package contains:
-  * ocs - CLI for scanning, measuring, budgeting, applying and launching
+  * ocstudio-cli - command-line tool for scanning, measuring, budgeting,
+    applying and launching
   * ocstudio - desktop GUI with a live token budget

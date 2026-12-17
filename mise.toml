@@ -31,8 +31,8 @@ description = "Build the workspace in release mode"
 depends = ["install"]
 
 [tasks.run]
-run = "cargo run --locked --bin ocs --"
-description = "Run the ocs CLI"
+run = "cargo run --locked --bin ocstudio-cli --"
+description = "Run the ocstudio-cli CLI"
 raw_args = true
 depends = ["build"]
 
@@ -66,6 +66,26 @@ depends = ["install"]
 run = "dpkg-buildpackage -us -uc -b -d"
 description = "Build the Debian binary package"
 depends = ["build"]
+
+[tasks.rebuild-deb]
+run = "dpkg-buildpackage -us -uc -b -d"
+description = "Rebuild the Debian binary package"
+
+[tasks.reinstall-deb]
+run = """
+set -euo pipefail
+version="$(dpkg-parsechangelog -S Version)"
+architecture="$(dpkg --print-architecture)"
+package="../oc-context-studio_${version}_${architecture}.deb"
+
+if [ ! -f "$package" ]; then
+  printf 'Debian package not found: %s\n' "$package" >&2
+  exit 1
+fi
+
+sudo apt install --reinstall "$package"
+"""
+description = "Reinstall the built Debian package"
 
 [tasks.add]
 run = "cargo add"

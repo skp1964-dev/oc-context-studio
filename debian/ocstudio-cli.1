@@ -1,12 +1,12 @@
-.TH OCS 1 "2026-12-13" "oc-context-studio 0.1.0" "User Commands"
+.TH OCSTUDIO-CLI 1 "2026-12-13" "oc-context-studio 0.1.0" "User Commands"
 .SH NAME
-ocs \- manage OpenCode context profiles
+ocstudio-cli \- manage OpenCode context profiles
 .SH SYNOPSIS
-.B ocs
+.B ocstudio-cli
 .I command
 .RI [ options ]
 .SH DESCRIPTION
-.B ocs
+.B ocstudio-cli
 scans the skills, MCP servers and instruction files that OpenCode advertises,
 estimates their cost in tokens, and applies named profiles that hide everything
 the current task does not need.
@@ -45,7 +45,7 @@ Remove the generated agent and runtime directory.
 .B completions \fISHELL\fP
 Print a static completion script for bash, zsh, fish, powershell or elvish.
 For dynamic bash completion (profile, skill, server and model names), source
-the output of \fBCOMPLETE=bash ocs\fP; the packaged completion file does this
+the output of \fBCOMPLETE=bash ocstudio-cli\fP; the packaged completion file does this
 automatically.
 .TP
 .B models
@@ -58,13 +58,16 @@ report latency, tokens, cost and the response.
 .TP
 .B skill
 Onboard skills: \fBadd\fP (local path, HTTPS URL or github:owner/repo[/path]),
-\fBlist\fP, \fBremove\fP. Installs into the managed library.
+\fBnew\fP (create and install a starter SKILL.md), \fBlist\fP, \fBremove\fP.
+Installs into the managed library; \fBinstall\fP aliases \fBadd\fP and
+\fBcreate\fP aliases \fBnew\fP.
 .TP
 .B mcp
-Onboard MCP servers: \fBadd-remote\fP, \fBadd-local\fP, \fBexport\fP,
-\fBlist\fP, \fBremove\fP. Entries are used by profiles launched from this
-tool; \fBexport\fP copies one into the global config (disabled unless
-\fB\-\-enable\fP).
+Onboard MCP servers (\fBadd-remote\fP, \fBadd-local\fP, \fBexport\fP,
+\fBlist\fP, \fBremove\fP) or run this tool as an MCP server for agents
+(\fBserve\fP; \fB\-\-read-only\fP limits discovery to inspection tools).
+Managed entries are used by profiles launched from this tool; \fBexport\fP
+copies one into the global config (disabled unless \fB\-\-enable\fP).
 .TP
 .B profile
 Manage profiles: \fBlist\fP, \fBnew\fP, \fBshow\fP, \fBdelete\fP, \fBset\fP.

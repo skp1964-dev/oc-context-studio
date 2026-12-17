@@ -10,7 +10,7 @@ drive token count / context space / cost), then quickly create a session with a
 profile, or change the profile of a session that is already open.
 
 The first draft treated a profile as a config directory (`OPENCODE_CONFIG_DIR`)
-and reached for the agent file or a service restart to make Rune follow it. That
+and reached for the agent file or a service restart to make Desktop follow it. That
 is the wrong primitive. OpenCode already supports session-scoped policy:
 
 ```
@@ -37,7 +37,7 @@ POST  /api/session/{id}/fork
 ```
 
 So a profile can be applied to a live session in one call, with no restart and
-no config-dir switch, and it works for both the terminal and Rune. That is the
+no config-dir switch, and it works for both the terminal and Desktop. That is the
 mechanism this plan adopts.
 
 ## 1. Locked decisions
@@ -64,7 +64,7 @@ mechanism this plan adopts.
 | Avoid connecting unselected MCP servers | no | yes |
 | Profile instruction files / AGENTS content | no (see 9) | yes |
 | Apply to a session already open | yes | no |
-| Work in Rune without restarting its server | yes | no |
+| Work in Desktop without restarting its server | yes | no |
 | Survive resume of the session | yes (persisted row) | no |
 | Set the model | new sessions only | yes |
 | Keep the session's agent (plan/build) | yes | n/a |
@@ -209,7 +209,7 @@ One plan type shared by CLI and GUI:
 pub enum LaunchMode { Resume, New, Fork }
 pub enum ProfileMode { None, Overlay, Strict }
 pub struct LaunchPlan<'a> {
-    pub target: LaunchTarget,          // Terminal | Rune
+    pub target: LaunchTarget,          // Terminal | Desktop
     pub project: &'a ProjectRef,
     pub session: Option<&'a SessionRef>,
     pub directory: PathBuf,            // session.location or project.canonical
@@ -232,17 +232,17 @@ Sequence:
    * Strict (terminal only) -> the existing `prepare_launch` + runtime config
      path with `--standalone`.
 3. Open:
-   * Rune: `opencode-rune://session/<id>` via `xdg-open`, detached stdio.
-     Scheme detection: `xdg-mime query default x-scheme-handler/opencode-rune`
-     non-empty -> `opencode-rune`, else `opencode`. Validate the session id
+   * Desktop: `opencode-desktop://session/<id>` via `xdg-open`, detached stdio.
+     Scheme detection: `xdg-mime query default x-scheme-handler/opencode-desktop`
+     non-empty -> `opencode-desktop`, else `opencode`. Validate the session id
      against `^ses[A-Za-z0-9._-]+$`.
    * Terminal: `opencode --session <id>` with cwd = directory, inherited
      `OPENCODE_MODEL`/`OPENCODE_CONFIG*`/`OPENCODE_SESSION_ID` cleared.
 4. Return the outcome so the GUI can toast it.
 
-Fix `launch_in_rune` first. Today it passes `--session`, which Rune's CLI does
-not accept and silently ignores (bug). Replace it with `rune_session_url`; add
-`rune_new_session_url(dir)` for the rare "let Rune create it" path (it prompts,
+Fix `launch_in_desktop` first. Today it passes `--session`, which Desktop's CLI does
+not accept and silently ignores (bug). Replace it with `desktop_session_url`; add
+`desktop_new_session_url(dir)` for the rare "let Desktop create it" path (it prompts,
 so only use it when the API is unreachable).
 
 Keep the existing `OCSTUDIO_HOME`/profile plumbing untouched.
@@ -250,17 +250,17 @@ Keep the existing `OCSTUDIO_HOME`/profile plumbing untouched.
 ## 6. CLI surface (`crates/cli/src/main.rs`)
 
 ```
-ocs projects [--all] [--json]
-ocs sessions [--project ID] [--cwd DIR] [--limit N] [--all] [--children] [--json]
-ocs launch PROFILE [--directory DIR] [-- OPENCODE ARGS...]
-ocs launch --session ID [--profile NAME] [--use-rune] [--choose]
-ocs profile unapply --session ID
+ocstudio-cli projects [--all] [--json]
+ocstudio-cli sessions [--project ID] [--cwd DIR] [--limit N] [--all] [--children] [--json]
+ocstudio-cli launch PROFILE [--directory DIR] [-- OPENCODE ARGS...]
+ocstudio-cli launch --session ID [--profile NAME] [--use-desktop] [--choose]
+ocstudio-cli profile unapply --session ID
 ```
 
 * Human output by default, `--json` mirrors the structs (repo style).
-* `ocs launch PROFILE` keeps the existing profile-first runtime behavior.
+* `ocstudio-cli launch PROFILE` keeps the existing profile-first runtime behavior.
 * `--profile` with an existing session applies the permission overlay before
-  opening it in the terminal or Rune. New/fork and strict-mode flows are in the
+  opening it in the terminal or Desktop. New/fork and strict-mode flows are in the
   GUI launcher.
 * Errors: missing session directory and unavailable OpenCode service are
   reported without writing session data.
@@ -273,7 +273,7 @@ Do not rip up the profile editor.
 Layout (dialog, ~900x600):
 
 ```
-Target:  (•) Terminal   ( ) Rune
+Target:  (•) Terminal   ( ) Desktop
 +------------------+  +---------------------------+
 | Projects [find]  |  | Sessions [find]           |
 | ● oc-context-... |  | ○ + New session           |
@@ -329,12 +329,12 @@ GUI wiring:
 
 ## 8. Phases
 
-### Phase 0 - make Rune launching correct (0.5 d)
-- [ ] `rune_scheme()`, `rune_session_url(id)`, `rune_new_session_url(dir)` in apply.rs.
+### Phase 0 - make Desktop launching correct (0.5 d)
+- [ ] `desktop_scheme()`, `desktop_session_url(id)`, `desktop_new_session_url(dir)` in apply.rs.
 - [ ] Replace the ignored `--session` argv with the deep link; detach stdio.
 - [ ] Validate session ids; unit tests for URL building and scheme choice.
 - [ ] Fix `Profile::rules()` per-server denies + test; update AGENTS.md invariant 1.
-- [ ] `cargo test`, clippy, manual: `ocs launch <demo> --use-rune` opens Rune.
+- [ ] `cargo test`, clippy, manual: `ocstudio-cli launch <demo> --use-desktop` opens Desktop.
 
 ### Phase 1 - workspace API + profile overlay (1.5 d)
 - [ ] `workspace.rs` (transport, types, list/get/create/patch/agent/fork).
@@ -363,7 +363,7 @@ to avoid creating or changing their sessions during verification.
 
 ### Phase 4 - profile-first polish (1.5 d)
 - [ ] Promote the launcher to the primary screen (profiles left, launch right).
-- [ ] `ocs doctor`: sessions whose marker names a deleted profile; stale dirs.
+- [ ] `ocstudio-cli doctor`: sessions whose marker names a deleted profile; stale dirs.
 - [ ] Docs: DESIGN.md, USERGUIDE, README, AGENTS.md invariants.
 - [ ] Optional `ocstudio --launch`; optional context-usage delta card.
 
@@ -377,7 +377,7 @@ to avoid creating or changing their sessions during verification.
   title/metadata/permissions/archived only.
 * Global runtime MCP disable through `/api/experimental/mcp/{server}`: it is a
   process-wide in-memory overlay, not per session. Do not use it for profiles.
-* Rune plugin UI: separate project.
+* Desktop plugin UI: separate project.
 
 ## 10. Tests and acceptance
 
@@ -395,26 +395,26 @@ Stub transport (`OPENCODE_BIN` = shell script):
 - timeout path (short) returns an error without hanging.
 
 End-to-end acceptance (manual, documented in the PR):
-1. `ocs projects` lists projects, newest active first.
-2. `ocs sessions --project <id>` lists root sessions only.
-3. With a Rune/terminal session open: `ocs launch --session <id> --profile lean`.
+1. `ocstudio-cli projects` lists projects, newest active first.
+2. `ocstudio-cli sessions --project <id>` lists root sessions only.
+3. With a Desktop/terminal session open: `ocstudio-cli launch --session <id> --profile lean`.
 4. Verify the row: `opencode api GET /api/session/<id>` shows the overlay rules
    and the `ocstudio` marker.
 5. Verify the context: `GET /api/experimental/session/<id>/context/raw` (see
    script below) shows only the profile's skills and no unselected MCP tool
    definitions. If the endpoint needs an epoch, send one cheap message and re-run.
-6. `ocs profile unapply --session <id>` restores the previous rules; context/raw
+6. `ocstudio-cli profile unapply --session <id>` restores the previous rules; context/raw
    shows the full catalog again.
-7. `ocs launch --session <id>` (no profile) opens the session unchanged.
-8. New session with profile: appears in Rune, carries the rules + marker.
-9. Rune not running: deep link starts it and opens the session.
+7. `ocstudio-cli launch --session <id>` (no profile) opens the session unchanged.
+8. New session with profile: appears in Desktop, carries the rules + marker.
+9. Desktop not running: deep link starts it and opens the session.
 10. Missing directory: clean error, no partial write.
 
 Regression per AGENTS.md:
 `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
-`cargo test`, `cargo build --release`, `ocs scan`, `ocs doctor`,
-`ocs profile new demo --preset lean`, `ocs budget demo`, `ocs apply demo`,
-`ocs launch demo -- --help`, `ocs revert demo`, GUI launch + screenshot.
+`cargo test`, `cargo build --release`, `ocstudio-cli scan`, `ocstudio-cli doctor`,
+`ocstudio-cli profile new demo --preset lean`, `ocstudio-cli budget demo`, `ocstudio-cli apply demo`,
+`ocstudio-cli launch demo -- --help`, `ocstudio-cli revert demo`, GUI launch + screenshot.
 
 Verification helper (phase 1, keep as a test fixture):
 ```sh
@@ -428,9 +428,9 @@ opencode api GET /api/experimental/session/<id>/context/raw?includePrompt=true \
    experimental. Keep parsing tolerant, pin with fixtures, fail with a readable
    message, and keep the read-only SQLite fallback as a documented option (not
    implemented in phase 1).
-2. **Rune may rewrite session permissions.** Rune's own UI can change a session.
+2. **Desktop may rewrite session permissions.** Desktop's own UI can change a session.
    The marker + multiset diff preserves foreign rules, and the profile chip
-   reads the tail. If Rune drops the metadata key, detection falls back to the
+   reads the tail. If Desktop drops the metadata key, detection falls back to the
    ruleset comparison; re-applying is safe.
 3. **Busy session.** Policy applies at the next step boundary. Say so in the
    toast; do not claim it changes the current turn.
@@ -441,7 +441,7 @@ opencode api GET /api/experimental/session/<id>/context/raw?includePrompt=true \
    write to SQLite directly.
 6. **User data.** Applying a profile edits the user's session row. Always read
    first, diff, and provide unapply. No deletion.
-7. **Rune deep link validation.** Session ids must match
+7. **Desktop deep link validation.** Session ids must match
    `^ses[A-Za-z0-9._-]+$`; reject anything else before opening.
 8. **egui thread rules.** Never block the render loop; reuse the mpsc pattern.
 
@@ -449,7 +449,7 @@ opencode api GET /api/experimental/session/<id>/context/raw?includePrompt=true \
 
 - AGENTS.md: invariant 1 (per-server MCP denies), layout (`workspace.rs`,
   `launcher.rs`), testing checklist (new commands), traps (overlay semantics,
-  Rune deep links, experimental context routes).
+  Desktop deep links, experimental context routes).
 - docs/DESIGN.md: the two application modes (overlay vs strict), policy layering,
   freshness/merge rules.
 - docs/USERGUIDE+TUTORIAL.md: projects/sessions/launch/apply/unapply, what the

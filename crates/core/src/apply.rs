@@ -211,16 +211,19 @@ pub fn apply(profile: &Profile, inv: &Inventory) -> Result<ApplyReport> {
     })
 }
 
-/// Detect opencode-rune binary in PATH or common locations
-pub fn opencode_rune_bin() -> Option<String> {
-    if let Ok(v) = std::env::var("OPENCODE_RUNE_BIN") {
-        if !v.trim().is_empty() && std::path::Path::new(&v).is_file() {
-            return Some(v);
+/// Detect opencode-desktop binary in PATH or common locations
+pub fn opencode_desktop_bin() -> Option<String> {
+    // Keep the old override as a fallback for existing launcher scripts.
+    for key in ["OPENCODE_DESKTOP_BIN", "OPENCODE_RUNE_BIN"] {
+        if let Ok(v) = std::env::var(key) {
+            if !v.trim().is_empty() && std::path::Path::new(&v).is_file() {
+                return Some(v);
+            }
         }
     }
     if let Some(path) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path) {
-            let p = dir.join("opencode-rune");
+            let p = dir.join("opencode-desktop");
             if p.is_file() {
                 return Some(p.to_string_lossy().to_string());
             }
@@ -228,10 +231,10 @@ pub fn opencode_rune_bin() -> Option<String> {
     }
     // Desktop launches and systemd user services often lack ~/.local/bin.
     for candidate in [
-        "~/.local/bin/opencode-rune",
-        "~/.opencode/bin/opencode-rune",
-        "/usr/local/bin/opencode-rune",
-        "/usr/bin/opencode-rune",
+        "~/.local/bin/opencode-desktop",
+        "~/.opencode/bin/opencode-desktop",
+        "/usr/local/bin/opencode-desktop",
+        "/usr/bin/opencode-desktop",
     ] {
         let p = expand_tilde(candidate);
         if p.is_file() {
@@ -239,6 +242,11 @@ pub fn opencode_rune_bin() -> Option<String> {
         }
     }
     None
+}
+
+/// Legacy Rust API retained for callers using the former client name.
+pub fn opencode_rune_bin() -> Option<String> {
+    opencode_desktop_bin()
 }
 
 pub fn opencode_bin() -> String {
@@ -635,11 +643,11 @@ pub fn launch_in_terminal(
     Ok(term)
 }
 
-/// Detect the Rune scheme by checking xdg-mime for opencode-rune handler.
-/// Returns "opencode-rune" if registered, otherwise "opencode".
-pub fn rune_scheme() -> String {
+/// Detect the Desktop scheme by checking xdg-mime for opencode-desktop handler.
+/// Returns "opencode-desktop" if registered, otherwise "opencode".
+pub fn desktop_scheme() -> String {
     let output = Command::new("xdg-mime")
-        .args(["query", "default", "x-scheme-handler/opencode-rune"])
+        .args(["query", "default", "x-scheme-handler/opencode-desktop"])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .output();
@@ -647,7 +655,7 @@ pub fn rune_scheme() -> String {
         Ok(out) if out.status.success() => {
             let handler = String::from_utf8_lossy(&out.stdout).trim().to_string();
             if !handler.is_empty() {
-                return "opencode-rune".to_string();
+                return "opencode-desktop".to_string();
             }
             "opencode".to_string()
         }
@@ -655,7 +663,12 @@ pub fn rune_scheme() -> String {
     }
 }
 
-/// Validate the session ID format accepted by Rune deep links.
+/// Legacy Rust API retained for callers using the former client name.
+pub fn rune_scheme() -> String {
+    desktop_scheme()
+}
+
+/// Validate the session ID format accepted by Desktop deep links.
 pub fn validate_session_id(id: &str) -> bool {
     id.strip_prefix("ses").is_some_and(|suffix| {
         !suffix.is_empty()
@@ -665,10 +678,10 @@ pub fn validate_session_id(id: &str) -> bool {
     })
 }
 
-/// Build a Rune deep link URL to open an existing session.
-pub fn rune_session_url(scheme: &str, session_id: &str) -> Result<String> {
-    if !matches!(scheme, "opencode-rune" | "opencode") {
-        bail!("unsupported Rune URL scheme: {scheme}");
+/// Build a Desktop deep link URL to open an existing session.
+pub fn desktop_session_url(scheme: &str, session_id: &str) -> Result<String> {
+    if !matches!(scheme, "opencode-desktop" | "opencode") {
+        bail!("unsupported Desktop URL scheme: {scheme}");
     }
     if !validate_session_id(session_id) {
         bail!("invalid session id format: {session_id}");
@@ -676,8 +689,13 @@ pub fn rune_session_url(scheme: &str, session_id: &str) -> Result<String> {
     Ok(format!("{scheme}://session/{session_id}"))
 }
 
-/// Remove session selectors from Rune CLI arguments and return the selected session ID.
-fn split_rune_session_args(args: &[String]) -> (Vec<String>, Option<String>) {
+/// Legacy Rust API retained for callers using the former client name.
+pub fn rune_session_url(scheme: &str, session_id: &str) -> Result<String> {
+    desktop_session_url(scheme, session_id)
+}
+
+/// Remove session selectors from Desktop CLI arguments and return the selected session ID.
+fn split_desktop_session_args(args: &[String]) -> (Vec<String>, Option<String>) {
     let mut forwarded = Vec::with_capacity(args.len());
     let mut session = None;
     let mut index = 0;
@@ -707,33 +725,33 @@ fn split_rune_session_args(args: &[String]) -> (Vec<String>, Option<String>) {
     (forwarded, session)
 }
 
-/// Launch Rune and open a prepared session through its registered deep link.
-pub fn launch_in_rune(
-    rune_bin: &str,
+/// Launch Desktop and open a prepared session through its registered deep link.
+pub fn launch_in_desktop(
+    desktop_bin: &str,
     profile: &Profile,
     inv: &Inventory,
     args: &[String],
     cwd: Option<&Path>,
 ) -> Result<Option<Child>> {
-    let (rune_args, requested_session) = split_rune_session_args(args);
+    let (desktop_args, requested_session) = split_desktop_session_args(args);
     let session = match requested_session {
         Some(id) => Some(id),
         None => prepare_launch(profile, inv, cwd, args)?,
     };
     let session_url = session
         .as_deref()
-        .map(|id| rune_session_url(&rune_scheme(), id))
+        .map(|id| desktop_session_url(&desktop_scheme(), id))
         .transpose()?;
     let cfg = write_runtime(profile, inv)?;
     let dir = cfg.parent().context("runtime dir")?;
 
-    let mut cmd = Command::new(rune_bin);
+    let mut cmd = Command::new(desktop_bin);
     cmd.env("OPENCODE_CONFIG_DIR", dir)
         .env_remove("OPENCODE_CONFIG")
         .env_remove("OPENCODE_CONFIG_CONTENT")
         .env_remove("OPENCODE_MODEL")
         .env_remove("OPENCODE_SESSION_ID")
-        .args(&rune_args);
+        .args(&desktop_args);
 
     if let Some(cwd) = cwd {
         cmd.current_dir(cwd);
@@ -744,7 +762,7 @@ pub fn launch_in_rune(
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .context("start opencode-rune")?;
+        .context("start opencode-desktop")?;
 
     if let Some(url) = session_url {
         Command::new("xdg-open")
@@ -753,22 +771,39 @@ pub fn launch_in_rune(
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .context("open Rune session deep link")?;
+            .context("open Desktop session deep link")?;
     }
 
     Ok(Some(child))
 }
 
+/// Legacy Rust API retained for callers using the former client name.
+pub fn launch_in_rune(
+    binary: &str,
+    profile: &Profile,
+    inv: &Inventory,
+    args: &[String],
+    cwd: Option<&Path>,
+) -> Result<Option<Child>> {
+    launch_in_desktop(binary, profile, inv, args, cwd)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LaunchTarget {
     OpenCode,
-    OpenCodeRune,
+    OpenCodeDesktop,
+}
+
+#[allow(non_upper_case_globals)]
+impl LaunchTarget {
+    /// Legacy associated constant for callers using the former client name.
+    pub const OpenCodeRune: Self = Self::OpenCodeDesktop;
 }
 
 /// Interactively choose where to launch the session
-/// Returns the chosen target, or OpenCode if rune is not available or user chooses it
+/// Returns the chosen target, or OpenCode if Desktop is not available or user chooses it
 pub fn choose_launch_target() -> Result<LaunchTarget> {
-    if opencode_rune_bin().is_none() {
+    if opencode_desktop_bin().is_none() {
         return Ok(LaunchTarget::OpenCode);
     }
 
@@ -776,7 +811,7 @@ pub fn choose_launch_target() -> Result<LaunchTarget> {
     eprintln!();
     eprintln!("Where to launch this session?");
     eprintln!("  1) OpenCode (server in terminal)");
-    eprintln!("  2) OpenCode Rune (desktop app)");
+    eprintln!("  2) OpenCode Desktop");
     eprintln!();
     eprint!("Select [1-2, default=1]: ");
 
@@ -784,7 +819,7 @@ pub fn choose_launch_target() -> Result<LaunchTarget> {
     let mut input = [0; 1];
     if std::io::stdin().read_exact(&mut input).is_ok() && std::str::from_utf8(&input)? == "2" {
         eprintln!();
-        return Ok(LaunchTarget::OpenCodeRune);
+        return Ok(LaunchTarget::OpenCodeDesktop);
     }
     eprintln!();
     Ok(LaunchTarget::OpenCode)
@@ -898,18 +933,24 @@ pub fn launch_session_in_terminal(session_id: &str, cwd: &Path, args: &[String])
         .with_context(|| format!("start {terminal}"))?;
     Ok(terminal)
 }
-/// Open an existing session through Rune's registered deep-link handler.
-pub fn open_session_in_rune(session_id: &str) -> Result<()> {
-    let url = rune_session_url(&rune_scheme(), session_id)?;
+/// Open an existing session through Desktop's registered deep-link handler.
+pub fn open_session_in_desktop(session_id: &str) -> Result<()> {
+    let url = desktop_session_url(&desktop_scheme(), session_id)?;
     Command::new("xdg-open")
         .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .context("open Rune session deep link")?;
+        .context("open Desktop session deep link")?;
     Ok(())
 }
+
+/// Legacy Rust API retained for callers using the former client name.
+pub fn open_session_in_rune(session_id: &str) -> Result<()> {
+    open_session_in_desktop(session_id)
+}
+
 pub fn open_path(path: &Path) -> Result<()> {
     Command::new("xdg-open")
         .arg(path)
@@ -946,33 +987,33 @@ mod tests {
     }
 
     #[test]
-    fn rune_session_links_validate_ids_and_schemes() {
+    fn desktop_session_links_validate_ids_and_schemes() {
         assert!(validate_session_id("sesabc-123.X_y"));
         assert!(!validate_session_id("ses"));
         assert!(!validate_session_id("ses/other"));
         assert!(!validate_session_id("abc123"));
         assert_eq!(
-            rune_session_url("opencode-rune", "sesabc-123").unwrap(),
-            "opencode-rune://session/sesabc-123"
+            desktop_session_url("opencode-desktop", "sesabc-123").unwrap(),
+            "opencode-desktop://session/sesabc-123"
         );
-        assert!(rune_session_url("javascript", "sesabc").is_err());
-        assert!(rune_session_url("opencode", "ses/bad").is_err());
+        assert!(desktop_session_url("javascript", "sesabc").is_err());
+        assert!(desktop_session_url("opencode", "ses/bad").is_err());
     }
 
     #[test]
-    fn rune_session_args_become_deep_link_targets() {
+    fn desktop_session_args_become_deep_link_targets() {
         let args = vec![
             "--model".into(),
             "provider/model".into(),
             "--session".into(),
             "ses_one".into(),
         ];
-        let (forwarded, session) = split_rune_session_args(&args);
+        let (forwarded, session) = split_desktop_session_args(&args);
         assert_eq!(forwarded, ["--model", "provider/model"]);
         assert_eq!(session.as_deref(), Some("ses_one"));
 
         let args = vec!["--session=ses_two".into(), "--help".into()];
-        let (forwarded, session) = split_rune_session_args(&args);
+        let (forwarded, session) = split_desktop_session_args(&args);
         assert_eq!(forwarded, ["--help"]);
         assert_eq!(session.as_deref(), Some("ses_two"));
     }

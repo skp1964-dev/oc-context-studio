@@ -10,15 +10,15 @@ before changing the CLI or UI surface.
 ## Build, test, install
 
 ```sh
-cargo build --release          # binaries: target/release/{ocs,ocstudio}
+cargo build --release          # binaries: target/release/{ocstudio-cli,ocstudio}
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test                     # core unit tests
-./target/release/ocs scan      # smoke test against the real machine
-./target/release/ocs models    # detected provider/model list
-./target/release/ocs completions bash | head
-./target/release/ocs skill list
-./target/release/ocs mcp list
+./target/release/ocstudio-cli scan      # smoke test against the real machine
+./target/release/ocstudio-cli models    # detected provider/model list
+./target/release/ocstudio-cli completions bash | head
+./target/release/ocstudio-cli skill list
+./target/release/ocstudio-cli mcp list
 make install                   # ~/.local/bin
 make install-desktop           # menu entry + icon
 ```
@@ -37,7 +37,7 @@ CI and the tag-driven release live in `.github/workflows/`. The version in
 Isolate state while experimenting:
 
 ```sh
-OCSTUDIO_HOME=/tmp/ocstudio-test ./target/release/ocs profile new x --preset lean
+OCSTUDIO_HOME=/tmp/ocstudio-test ./target/release/ocstudio-cli profile new x --preset lean
 OCSTUDIO_HOME=/tmp/ocstudio-test ./target/release/ocstudio
 ```
 
@@ -51,9 +51,11 @@ crates/core/src/inventory.rs   skill roots, frontmatter, config parsing, deny ma
 crates/core/src/measure.rs     MCP initialize probes (stdio + HTTP), cache
 crates/core/src/models.rs      opencode models discovery, cache, recent models
 crates/core/src/library.rs     managed skill/MCP onboarding, HTTP catalogs
+crates/core/src/agent_api.rs   agent-facing tool catalog and dispatch
+crates/core/src/mcp_server.rs  MCP stdio JSON-RPC server over the tool catalog
 crates/core/src/config_edit.rs comment-preserving JSONC export to global config
 crates/core/src/profile.rs     Profile schema, presets, ordered rules, budget
-crates/core/src/apply.rs       agent Markdown, runtime config, launch, Rune deep links
+crates/core/src/apply.rs       agent Markdown, runtime config, launch, Desktop deep links
 crates/core/src/workspace.rs   OpenCode project/session API client, overlay rules
 crates/core/src/doctor.rs      findings
 crates/core/src/plugin.rs      plugin registration and maintenance
@@ -106,7 +108,7 @@ docs/                          DESIGN.md, USERGUIDE+TUTORIAL.md, session-aware-l
     overlay is applied via `PATCH /api/session/{id}` and survives resume without
     service restart or config-dir isolation. A marker in `session.metadata` tracks
     which profile was applied; merge must preserve foreign rules (not overwrite).
-12. **Launch preparation.** `ocs launch` now supports three modes:
+12. **Launch preparation.** `ocstudio-cli launch` now supports three modes:
     - Resume: open an existing session unchanged.
     - Overlay: apply a profile to a session via the API, or to a new session.
     - Strict: use the runtime config + `--standalone` for full isolation.
@@ -121,8 +123,8 @@ docs/                          DESIGN.md, USERGUIDE+TUTORIAL.md, session-aware-l
     `OPENCODE_CONFIG_DIR` + `--standalone`, uses `--archived`, and is deleted
     afterwards. Never test against the global config or the selected profile's
     runtime: that would pay the full catalog and could run tools.
-15. **Rune deep links.** Scheme detection via `xdg-mime query default x-scheme-handler/opencode-rune`
-    chooses `opencode-rune://` (dev) or `opencode://` (stable). Session IDs
+15. **Desktop deep links.** Scheme detection via `xdg-mime query default x-scheme-handler/opencode-desktop`
+    chooses `opencode-desktop://` (dev) or `opencode://` (stable). Session IDs
     are validated as `^ses[A-Za-z0-9._-]+# AGENTS.md — oc-context-studio
 
 Context-profile manager for OpenCode V2. The app scans what OpenCode advertises
@@ -135,15 +137,15 @@ before changing the CLI or UI surface.
 ## Build, test, install
 
 ```sh
-cargo build --release          # binaries: target/release/{ocs,ocstudio}
+cargo build --release          # binaries: target/release/{ocstudio-cli,ocstudio}
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test                     # core unit tests
-./target/release/ocs scan      # smoke test against the real machine
-./target/release/ocs models    # detected provider/model list
-./target/release/ocs completions bash | head
-./target/release/ocs skill list
-./target/release/ocs mcp list
+./target/release/ocstudio-cli scan      # smoke test against the real machine
+./target/release/ocstudio-cli models    # detected provider/model list
+./target/release/ocstudio-cli completions bash | head
+./target/release/ocstudio-cli skill list
+./target/release/ocstudio-cli mcp list
 make install                   # ~/.local/bin
 make install-desktop           # menu entry + icon
 ```
@@ -162,7 +164,7 @@ CI and the tag-driven release live in `.github/workflows/`. The version in
 Isolate state while experimenting:
 
 ```sh
-OCSTUDIO_HOME=/tmp/ocstudio-test ./target/release/ocs profile new x --preset lean
+OCSTUDIO_HOME=/tmp/ocstudio-test ./target/release/ocstudio-cli profile new x --preset lean
 OCSTUDIO_HOME=/tmp/ocstudio-test ./target/release/ocstudio
 ```
 
@@ -178,7 +180,7 @@ crates/core/src/models.rs      opencode models discovery, cache, recent models
 crates/core/src/library.rs     managed skill/MCP onboarding, HTTP catalogs
 crates/core/src/config_edit.rs comment-preserving JSONC export to global config
 crates/core/src/profile.rs     Profile schema, presets, ordered rules, budget
-crates/core/src/apply.rs       agent Markdown, runtime config, launch, Rune deep links
+crates/core/src/apply.rs       agent Markdown, runtime config, launch, Desktop deep links
 crates/core/src/workspace.rs   OpenCode project/session API client, overlay rules
 crates/core/src/doctor.rs      findings
 crates/core/src/plugin.rs      plugin registration and maintenance
@@ -189,7 +191,7 @@ packaging/                     .desktop templates, icon
 docs/                          DESIGN.md, USERGUIDE+TUTORIAL.md, session-aware-launch.md
 ```
 
- before building URLs. Rune stdio
+ before building URLs. Desktop stdio
     must be detached (`Stdio::null()`) to avoid blocking the launcher.
 
 ## Adding a feature
@@ -210,18 +212,18 @@ Before claiming a change works:
 ```sh
 cargo test
 cargo build --release
-./target/release/ocs scan
-./target/release/ocs doctor
-./target/release/ocs projects
-./target/release/ocs sessions
-./target/release/ocs profile new demo --preset lean
-./target/release/ocs budget demo
-./target/release/ocs apply demo
-./target/release/ocs launch --session <id> --profile demo    # overlay apply
-./target/release/ocs launch --session <id>                  # resume unchanged
-./target/release/ocs profile unapply --session <id>
-./target/release/ocs launch demo -- --help   # proves env + exec path
-./target/release/ocs revert demo
+./target/release/ocstudio-cli scan
+./target/release/ocstudio-cli doctor
+./target/release/ocstudio-cli projects
+./target/release/ocstudio-cli sessions
+./target/release/ocstudio-cli profile new demo --preset lean
+./target/release/ocstudio-cli budget demo
+./target/release/ocstudio-cli apply demo
+./target/release/ocstudio-cli launch --session <id> --profile demo    # overlay apply
+./target/release/ocstudio-cli launch --session <id>                  # resume unchanged
+./target/release/ocstudio-cli profile unapply --session <id>
+./target/release/ocstudio-cli launch demo -- --help   # proves env + exec path
+./target/release/ocstudio-cli revert demo
 ```
 
 For a policy change, verify the isolated config actually reports the reduced
@@ -287,7 +289,7 @@ screenshot if layout changed.
 - **Model popup focus.** The combo must use
   `PopupCloseBehavior::CloseOnClickOutside`, otherwise clicking the text field
   closes it. Close it programmatically with `ui.memory_mut(|m| m.close_popup())`.
-- **Dynamic completions must stay fast.** Value completers run `ocs` per
+- **Dynamic completions must stay fast.** Value completers run `ocstudio-cli` per
   completion request and scan the inventory (~10 ms); never add network calls or
   MCP probes there. `CompleteEnv` must run before any stdout in `main`.
 - **Never block the render loop.** Model detection, connection tests and MCP
@@ -309,7 +311,7 @@ screenshot if layout changed.
   session first, diff out the previously-applied rules (tracked in metadata),
   add the new overlay, and write atomically. Never overwrite — foreign rules
   may be present. Reapplying is idempotent; unapply removes only the marker.
-- **Rune scheme and deep links.** The scheme (rune:// vs opencode://) must be
+- **Desktop scheme and deep links.** The scheme (opencode-desktop:// vs opencode://) must be
   detected at launch time. Session IDs in the URL must be validated before
   passing to xdg-open. Stdio must be detached so the launcher process exits
   immediately after spawning.
@@ -322,6 +324,7 @@ screenshot if layout changed.
 ## Related docs
 
 - `docs/DESIGN.md` — architecture, OpenCode mechanics, failure modes, alternatives.
-- `docs/PLUGINS.md` — plugin surfaces (OpenCode / opencode-rune): bridge trade-offs, `ocs plugin` maintenance commands.
+- `docs/AGENT_API.md` — MCP tool catalog and HTTP/REST transport analysis.
+- `docs/PLUGINS.md` — plugin surfaces (OpenCode / opencode-desktop): bridge trade-offs, `ocstudio-cli plugin` maintenance commands.
 - `docs/USERGUIDE+TUTORIAL.md` — install, tutorials, CLI reference, troubleshooting.
 - `README.md` — one-page overview.

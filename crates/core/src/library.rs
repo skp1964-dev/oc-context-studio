@@ -541,6 +541,65 @@ pub fn add_skills(source: &str, id: Option<&str>, force: bool) -> Result<Vec<Ins
     }])
 }
 
+fn skill_template(id: &str, description: &str) -> Result<String> {
+    let description =
+        serde_json::to_string(description.trim()).context("serialize skill description")?;
+    Ok(format!(
+        "---\nname: {id}\ndescription: {description}\n---\n\n# {id}\n\n## When to use\n\nDescribe the tasks that should trigger this skill.\n\n## Instructions\n\n1. Replace these steps with the exact workflow.\n2. Include commands, paths, and checks.\n3. State the expected verification.\n\n## Examples\n\nAdd one or two concrete examples.\n"
+    ))
+}
+
+fn create_skill_in(
+    root: &Path,
+    id: &str,
+    description: &str,
+    force: bool,
+) -> Result<InstalledSkill> {
+    if !valid_name(id) {
+        bail!("invalid skill id '{id}'");
+    }
+    let description = description.trim();
+    if description.is_empty() {
+        bail!("skill description must not be empty");
+    }
+    let dest = root.join(id);
+    if dest.exists() && !force {
+        bail!("skill '{id}' already exists (use force to replace it)");
+    }
+    fs::create_dir_all(root)?;
+    if dest.exists() {
+        fs::remove_dir_all(&dest)?;
+    }
+    fs::create_dir_all(&dest)?;
+    let skill_md = dest.join("SKILL.md");
+    fs::write(&skill_md, skill_template(id, description)?)?;
+    if !has_description(&skill_md) {
+        let _ = fs::remove_dir_all(&dest);
+        bail!("created SKILL.md has no description");
+    }
+    let files = count_files(&dest);
+    let bytes = count_bytes(&dest);
+    Ok(InstalledSkill {
+        id: id.to_string(),
+        path: dest,
+        source: "created".to_string(),
+        files,
+        bytes,
+    })
+}
+
+/// Create and install a new skill scaffold in the managed library.
+pub fn create_skill(id: &str, description: &str, force: bool) -> Result<InstalledSkill> {
+    if id.trim().is_empty() {
+        bail!("skill id is empty");
+    }
+    let id = slug(id);
+    if !valid_name(&id) {
+        bail!("invalid skill id '{id}'");
+    }
+    create_skill_in(&skills_dir(), &id, description, force)
+}
+
 fn count_files(dir: &Path) -> usize {
     let mut count = 0;
     if let Ok(entries) = fs::read_dir(dir) {
@@ -687,5 +746,48 @@ mod tests {
             "deploy"
         );
         assert_eq!(source_id("/tmp/my-skill", "my-skill"), "my-skill");
+    }
+
+    fn temp_skill_root() -> PathBuf {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root =
+            std::env::temp_dir().join(format!("ocstudio-test-skills-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn create_skill_scaffolds_and_refuses_overwrite() {
+        let root = temp_skill_root();
+        let created = create_skill_in(&root, "review", "Review code for correctness", false)
+            .expect("create skill");
+        let skill_md = created.path.join("SKILL.md");
+        assert_eq!(created.id, "review");
+        assert_eq!(created.files, 1);
+        assert!(skill_md.is_file());
+        assert!(has_description(&skill_md));
+        let text = fs::read_to_string(&skill_md).unwrap();
+        assert!(text.contains("name: review"));
+        assert!(text.contains("description: \"Review code for correctness\""));
+        assert!(create_skill_in(&root, "review", "Other", false).is_err());
+        assert!(create_skill_in(&root, "review", "Other", true).is_ok());
+        assert!(fs::read_to_string(&skill_md).unwrap().contains("Other"));
+        assert!(create_skill_in(&root, "empty", "   ", false).is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn create_skill_escapes_frontmatter_description() {
+        let root = temp_skill_root();
+        let description = "Use when: \"quoted\"\nand multi-line";
+        let created = create_skill_in(&root, "escaped", description, false).unwrap();
+        assert!(has_description(&created.path.join("SKILL.md")));
+        let text = fs::read_to_string(created.path.join("SKILL.md")).unwrap();
+        assert!(text.contains("description: \"Use when: \\\"quoted\\\"\\nand multi-line\""));
+        let _ = fs::remove_dir_all(root);
     }
 }

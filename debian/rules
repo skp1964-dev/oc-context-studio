@@ -20,7 +20,7 @@ override_dh_auto_test:
 	cargo test --workspace --locked
 
 override_dh_auto_install:
-	install -Dm755 target/release/ocs debian/oc-context-studio/usr/bin/ocs
+	install -Dm755 target/release/ocstudio-cli debian/oc-context-studio/usr/bin/ocstudio-cli
 	install -Dm755 target/release/ocstudio debian/oc-context-studio/usr/bin/ocstudio
 	install -d debian/oc-context-studio/usr/share/applications
 	sed 's|@EXEC@|/usr/bin/ocstudio|' packaging/ocstudio.desktop.in \
@@ -32,12 +32,14 @@ override_dh_auto_install:
 		debian/oc-context-studio/usr/share/icons/hicolor/scalable/apps/ocstudio.svg
 	install -d debian/oc-context-studio/usr/share/ocstudio/plugins
 	cp -r plugins/opencode debian/oc-context-studio/usr/share/ocstudio/plugins/opencode
-	cp -r plugins/rune debian/oc-context-studio/usr/share/ocstudio/plugins/rune
+	cp -r plugins/desktop debian/oc-context-studio/usr/share/ocstudio/plugins/desktop
 	install -d debian/oc-context-studio/usr/share/bash-completion/completions
-	printf '%s\n' 'source <(COMPLETE=bash /usr/bin/ocs)' \
-		> debian/oc-context-studio/usr/share/bash-completion/completions/ocs
+	printf '%s\n' 'source <(COMPLETE=bash /usr/bin/ocstudio-cli)' \
+		> debian/oc-context-studio/usr/share/bash-completion/completions/ocstudio-cli
 
 override_dh_auto_clean:
+	# Drop staged files from earlier builds so an old /usr/bin/ocs cannot be packaged.
+	rm -rf debian/oc-context-studio
 	cargo clean || true
 
 override_dh_dwz:

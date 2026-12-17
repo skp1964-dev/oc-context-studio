@@ -80,7 +80,7 @@ fn complete_models(current: &OsStr) -> Vec<CompletionCandidate> {
 
 #[derive(Parser)]
 #[command(
-    name = "ocs",
+    name = "ocstudio-cli",
     version,
     about = "OC Context Studio CLI: profile OpenCode's context"
 )]
@@ -146,12 +146,12 @@ enum Cmd {
         #[arg(long)]
         cwd: Option<PathBuf>,
     },
-    /// Onboard skills into the managed library.
+    /// Onboard or create skills in the managed library.
     Skill {
         #[command(subcommand)]
         cmd: SkillCmd,
     },
-    /// Onboard MCP servers into the managed library.
+    /// Onboard MCP servers or serve ocstudio as an MCP server.
     Mcp {
         #[command(subcommand)]
         cmd: McpCmd,
@@ -161,7 +161,7 @@ enum Cmd {
         #[arg(add = ArgValueCompleter::new(complete_models))]
         model: String,
     },
-    /// Print a static shell completion script (dynamic: COMPLETE=bash ocs).
+    /// Print a static shell completion script (dynamic: COMPLETE=bash ocstudio-cli).
     Completions {
         /// Shell to generate for.
         #[arg(value_enum)]
@@ -213,10 +213,10 @@ enum Cmd {
         directory: Option<PathBuf>,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
-        /// Open in OpenCode Rune through its registered deep-link handler.
-        #[arg(long)]
-        use_rune: bool,
-        /// Auto-prompt to choose between OpenCode and OpenCode Rune (if available).
+        /// Open in OpenCode Desktop through its registered deep-link handler.
+        #[arg(long, alias = "use-rune")]
+        use_desktop: bool,
+        /// Auto-prompt to choose between OpenCode and OpenCode Desktop (if available).
         #[arg(long)]
         choose: bool,
     },
@@ -225,7 +225,7 @@ enum Cmd {
         #[arg(add = ArgValueCompleter::new(complete_profile))]
         name: String,
     },
-    /// Register and manage the plugin surfaces (OpenCode + Rune).
+    /// Register and manage the plugin surfaces (OpenCode + Desktop).
     Plugin {
         #[command(subcommand)]
         cmd: PluginCmd,
@@ -258,11 +258,21 @@ enum ProfileCmd {
 #[derive(Subcommand)]
 enum SkillCmd {
     /// Install a skill from a local path, an HTTPS URL or github:owner/repo[/path].
+    #[command(alias = "install")]
     Add {
         #[arg(value_hint = clap::ValueHint::AnyPath)]
         source: String,
         #[arg(long)]
         id: Option<String>,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Create and install a new SKILL.md in the managed library.
+    #[command(alias = "create")]
+    New {
+        id: String,
+        #[arg(long)]
+        description: String,
         #[arg(long)]
         force: bool,
     },
@@ -277,6 +287,12 @@ enum SkillCmd {
 
 #[derive(Subcommand)]
 enum McpCmd {
+    /// Run ocstudio as an MCP server on stdio for agent tool discovery.
+    Serve {
+        /// Expose only read-only tools.
+        #[arg(long)]
+        read_only: bool,
+    },
     /// Add a remote (Streamable HTTP) MCP server.
     AddRemote {
         name: String,
@@ -288,7 +304,7 @@ enum McpCmd {
         #[arg(long)]
         force: bool,
     },
-    /// Add a local (stdio) MCP server: ocs mcp add-local NAME -- cmd args
+    /// Add a local (stdio) MCP server: ocstudio-cli mcp add-local NAME -- cmd args
     AddLocal {
         name: String,
         #[arg(long = "env", action = clap::ArgAction::Append)]
@@ -356,8 +372,9 @@ enum PluginCmd {
         #[arg(long, value_name = "PATH")]
         config: Option<PathBuf>,
     },
-    /// Copy the Rune plugin into the plugin dir and record it.
-    RegisterRune {
+    /// Copy the Desktop plugin into the plugin dir and record it.
+    #[command(alias = "register-rune")]
+    RegisterDesktop {
         /// Source plugin folder (default: the resolved install path).
         #[arg(long, value_name = "PATH")]
         dir: Option<PathBuf>,
@@ -365,8 +382,9 @@ enum PluginCmd {
         #[arg(long, value_name = "PATH")]
         target: Option<PathBuf>,
     },
-    /// Remove the Rune plugin folder this tool copied.
-    UnregisterRune,
+    /// Remove the Desktop plugin folder this tool copied.
+    #[command(alias = "unregister-rune")]
+    UnregisterDesktop,
     /// Validate plugin registrations and discoverability.
     Doctor,
 }
@@ -415,7 +433,7 @@ fn inv(cwd: Option<PathBuf>) -> Result<Inventory> {
 fn main() {
     clap_complete::CompleteEnv::with_factory(Cli::command).complete();
     if let Err(e) = run() {
-        eprintln!("ocs: {e:#}");
+        eprintln!("ocstudio-cli: {e:#}");
         std::process::exit(1);
     }
 }
@@ -557,12 +575,30 @@ fn run() -> Result<()> {
                 }
                 if installed.len() == 1 {
                     println!(
-                        "select it with: ocs profile set <profile> --add-skill {}",
+                        "select it with: ocstudio-cli profile set <profile> --add-skill {}",
                         installed[0].id
                     );
                 } else {
                     println!("installed {} skills from the catalog", installed.len());
                 }
+            }
+            SkillCmd::New {
+                id,
+                description,
+                force,
+            } => {
+                let skill = ocstudio_core::library::create_skill(&id, &description, force)?;
+                println!(
+                    "created {} ({} files, {} bytes)\n  {}",
+                    skill.id,
+                    skill.files,
+                    skill.bytes,
+                    skill.path.display()
+                );
+                println!(
+                    "select it with: ocstudio-cli profile set <profile> --add-skill {}",
+                    skill.id
+                );
             }
             SkillCmd::List => {
                 for (id, path) in ocstudio_core::library::list_skills() {
@@ -575,6 +611,9 @@ fn run() -> Result<()> {
             }
         },
         Cmd::Mcp { cmd } => match cmd {
+            McpCmd::Serve { read_only } => {
+                ocstudio_core::mcp_server::serve(read_only)?;
+            }
             McpCmd::AddRemote {
                 name,
                 url,
@@ -657,7 +696,7 @@ fn run() -> Result<()> {
         }
         Cmd::Completions { shell } => {
             let mut cmd = Cli::command();
-            clap_complete::generate(shell, &mut cmd, "ocs", &mut std::io::stdout());
+            clap_complete::generate(shell, &mut cmd, "ocstudio-cli", &mut std::io::stdout());
         }
         Cmd::Models {
             recent,
@@ -791,7 +830,7 @@ fn run() -> Result<()> {
                 "skills:  {}  servers: {}  disabled: {}",
                 r.skills, r.servers, r.disabled_servers
             );
-            println!("launch:  ocs launch {name}");
+            println!("launch:  ocstudio-cli launch {name}");
         }
         Cmd::Launch {
             name,
@@ -799,7 +838,7 @@ fn run() -> Result<()> {
             profile: profile_name,
             directory,
             args,
-            use_rune,
+            use_desktop,
             choose,
         } => {
             if let Some(session_id) = session {
@@ -827,8 +866,8 @@ fn run() -> Result<()> {
                     );
                 }
 
-                let target = if use_rune {
-                    apply::LaunchTarget::OpenCodeRune
+                let target = if use_desktop {
+                    apply::LaunchTarget::OpenCodeDesktop
                 } else if choose {
                     apply::choose_launch_target()?
                 } else {
@@ -838,8 +877,8 @@ fn run() -> Result<()> {
                     apply::LaunchTarget::OpenCode => {
                         apply::open_session_in_terminal(&session.id, &session.directory, &args)?;
                     }
-                    apply::LaunchTarget::OpenCodeRune => {
-                        apply::open_session_in_rune(&session.id)?;
+                    apply::LaunchTarget::OpenCodeDesktop => {
+                        apply::open_session_in_desktop(&session.id)?;
                     }
                 }
             } else {
@@ -857,8 +896,8 @@ fn run() -> Result<()> {
                     .map(|d| d.to_str().context("--directory must be valid UTF-8"))
                     .transpose()?;
                 let cwd = ops::effective_launch_cwd(&p, dir)?;
-                let target = if use_rune {
-                    apply::LaunchTarget::OpenCodeRune
+                let target = if use_desktop {
+                    apply::LaunchTarget::OpenCodeDesktop
                 } else if choose {
                     apply::choose_launch_target()?
                 } else {
@@ -868,12 +907,14 @@ fn run() -> Result<()> {
                     apply::LaunchTarget::OpenCode => {
                         apply::launch(&p, &i, &args, true, cwd.as_deref())?;
                     }
-                    apply::LaunchTarget::OpenCodeRune => {
-                        if let Some(rune_bin) = apply::opencode_rune_bin() {
-                            apply::launch_in_rune(&rune_bin, &p, &i, &args, cwd.as_deref())?;
-                            println!("launched {} in OpenCode Rune", p.name);
+                    apply::LaunchTarget::OpenCodeDesktop => {
+                        if let Some(desktop_bin) = apply::opencode_desktop_bin() {
+                            apply::launch_in_desktop(&desktop_bin, &p, &i, &args, cwd.as_deref())?;
+                            println!("launched {} in OpenCode Desktop", p.name);
                         } else {
-                            eprintln!("warning: opencode-rune not found, falling back to opencode");
+                            eprintln!(
+                                "warning: opencode-desktop not found, falling back to opencode"
+                            );
                             apply::launch(&p, &i, &args, true, cwd.as_deref())?;
                         }
                     }
@@ -935,24 +976,24 @@ fn run() -> Result<()> {
                     }
                 );
             }
-            PluginCmd::RegisterRune { dir, target } => {
-                let r = plugin::register_rune(dir, target)?;
-                println!("registered Rune plugin:");
+            PluginCmd::RegisterDesktop { dir, target } => {
+                let r = plugin::register_desktop(dir, target)?;
+                println!("registered Desktop plugin:");
                 println!("  dir:      {}", r.dir.display());
                 println!("  contract: {}", r.contract_min);
                 println!(
-                    "Restart Rune, then run /ocstudio (or launch with --plugin-dir {})",
+                    "Restart OpenCode Desktop, then run /ocstudio (or launch with --plugin-dir {})",
                     r.dir.display()
                 );
             }
-            PluginCmd::UnregisterRune => {
-                let removed = plugin::unregister_rune()?;
+            PluginCmd::UnregisterDesktop => {
+                let removed = plugin::unregister_desktop()?;
                 println!(
                     "{}",
                     if removed {
-                        "unregistered Rune plugin"
+                        "unregistered Desktop plugin"
                     } else {
-                        "Rune plugin was not registered"
+                        "Desktop plugin was not registered"
                     }
                 );
             }
@@ -1006,7 +1047,7 @@ fn truncate(text: &str, max_chars: usize) -> String {
     }
 }
 fn print_plugin_status(s: &plugin::PluginStatus) {
-    println!("ocs: {}", s.ocs_bin);
+    println!("ocstudio-cli: {}", s.ocs_bin);
     println!("OpenCode plugin:");
     println!("  registered: {}", s.opencode.registered);
     if let Some(pkg) = &s.opencode.package {
@@ -1025,7 +1066,7 @@ fn print_plugin_status(s: &plugin::PluginStatus) {
             None => println!("  entry: {}{}", e.spec, ours),
         }
     }
-    println!("Rune plugin:");
+    println!("Desktop plugin:");
     println!("  registered: {}", s.rune.registered);
     if let Some(d) = &s.rune.dir {
         println!(
