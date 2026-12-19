@@ -1,4 +1,4 @@
-use crate::inventory::Inventory;
+use crate::inventory::{Inventory, LEGACY_SELF_MCP};
 use crate::profile::Profile;
 use serde::Serialize;
 
@@ -52,7 +52,7 @@ pub fn doctor(inv: &Inventory, profile: Option<&Profile>) -> Vec<Finding> {
     let catalog: usize = inv
         .skills
         .iter()
-        .filter(|s| !s.globally_denied)
+        .filter(|s| s.advertised() && !s.globally_denied && !s.policy_denied)
         .map(|s| s.tokens)
         .sum();
     if catalog > 15_000 {
@@ -73,7 +73,9 @@ pub fn doctor(inv: &Inventory, profile: Option<&Profile>) -> Vec<Finding> {
     let compat = inv
         .skills
         .iter()
-        .filter(|s| (s.source == "claude" || s.source == "agents") && !s.globally_denied)
+        .filter(|s| {
+            (s.source == "claude" || s.source == "agents") && !s.globally_denied && !s.policy_denied
+        })
         .count();
     if compat > 10 {
         out.push(Finding {
@@ -126,6 +128,45 @@ pub fn doctor(inv: &Inventory, profile: Option<&Profile>) -> Vec<Finding> {
     }
 
     if let Some(p) = profile {
+        let blocked_skills: Vec<&str> = p
+            .skills
+            .iter()
+            .filter(|id| {
+                inv.skills
+                    .iter()
+                    .any(|skill| &skill.id == *id && skill.policy_denied)
+            })
+            .map(String::as_str)
+            .collect();
+        let blocked_servers: Vec<&str> = p
+            .servers
+            .iter()
+            .filter(|name| {
+                inv.servers
+                    .iter()
+                    .any(|server| &server.name == *name && server.policy_denied)
+            })
+            .map(String::as_str)
+            .collect();
+        if !blocked_skills.is_empty() || !blocked_servers.is_empty() {
+            out.push(Finding {
+                level: Level::Warn,
+                title: "Profile selects policy-blocked resources".into(),
+                detail: format!(
+                    "Native policies hard-deny these regardless of the profile: skills [{}], servers [{}].",
+                    blocked_skills.join(", "),
+                    blocked_servers.join(", ")
+                ),
+            });
+        }
+        if p.servers.iter().any(|s| s == LEGACY_SELF_MCP) {
+            out.push(Finding {
+                level: Level::Warn,
+                title: "Legacy ocstudio MCP server selected".into(),
+                detail: "The 22-tool ocstudio management server is deprecated and no longer selected by presets; use the plugin package (commands, RPC, Desktop GUI) instead."
+                    .into(),
+            });
+        }
         let b = p.budget(inv);
         let msg = format!(
             "profile '{}': ~{} tokens fixed, {:.0}% of a {} window",

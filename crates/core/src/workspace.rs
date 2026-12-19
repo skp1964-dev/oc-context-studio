@@ -4,6 +4,7 @@
 //! authentication and the user's OPENCODE_BIN override are respected.
 
 use crate::apply;
+use crate::inventory::NativeTool;
 use crate::profile::Rule;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -279,6 +280,47 @@ pub fn fork_session(id: &str) -> Result<SessionRef> {
 /// Return whether the OpenCode service answers within the normal API timeout.
 pub fn service_reachable() -> bool {
     api("GET", "/api/project", None, API_TIMEOUT).is_ok()
+}
+
+/// Effective model-visible tools reported by the live ocstudio plugin RPC.
+/// Requires the plugin package to be loaded in the running OpenCode server.
+pub fn effective_tools() -> Result<Vec<NativeTool>> {
+    let response = api(
+        "POST",
+        "/api/rpc/ocstudio/tools",
+        Some(&json!({"input": {}})),
+        Duration::from_secs(5),
+    )?;
+    parse_tool_snapshot(&response)
+}
+
+fn parse_tool_snapshot(response: &Value) -> Result<Vec<NativeTool>> {
+    let text = response
+        .get("output")
+        .and_then(|v| v.get("text"))
+        .and_then(Value::as_str)
+        .context("plugin RPC returned no tool snapshot")?;
+    let value: Value = serde_json::from_str(text).context("parse native tool snapshot")?;
+    let items = value
+        .as_array()
+        .context("native tool snapshot is not an array")?;
+    Ok(items
+        .iter()
+        .filter_map(|item| {
+            Some(NativeTool {
+                id: item.get("id")?.as_str()?.to_string(),
+                name: item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                namespace: item
+                    .get("namespace")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            })
+        })
+        .collect())
 }
 
 fn parse_model_ref(model: &str) -> Result<Value> {
@@ -751,5 +793,21 @@ exit 7
         let (_env, _dir, _) = fixture_env(script);
         let error = api("GET", "/api/project", None, Duration::from_millis(30)).unwrap_err();
         assert!(error.to_string().contains("timed out"));
+    }
+
+    #[test]
+    fn parses_plugin_tool_snapshot() {
+        let response = json!({
+            "output": {
+                "text": "[{\"id\":\"opencode_console_run\",\"name\":\"run\",\"namespace\":\"opencode_console\"},{\"id\":\"read\",\"name\":\"read\",\"namespace\":null}]"
+            }
+        });
+        let tools = parse_tool_snapshot(&response).unwrap();
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0].id, "opencode_console_run");
+        assert_eq!(tools[0].namespace.as_deref(), Some("opencode_console"));
+        assert_eq!(tools[1].namespace, None);
+
+        assert!(parse_tool_snapshot(&json!({"output": {}})).is_err());
     }
 }

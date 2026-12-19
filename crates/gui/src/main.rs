@@ -1527,15 +1527,19 @@ impl eframe::App for App {
                                         }
                                         self.dirty = true;
                                     }
-                                    let cost = if s.autoinvoke {
+                                    let cost = if s.policy_denied {
+                                        "  pol".into()
+                                    } else if s.advertised() {
                                         format!("{:>5}", s.tokens)
                                     } else {
                                         "  hid".into()
                                     };
-                                    ui.monospace(cost).on_hover_text(if s.autoinvoke {
+                                    ui.monospace(cost).on_hover_text(if s.policy_denied {
+                                        "Blocked by a native policy; removed regardless of profile selection."
+                                    } else if s.advertised() {
                                         "Estimated description cost in the advertised catalog."
                                     } else {
-                                        "auto-invoke is disabled: hidden from the catalog but \
+                                        "Not advertised (auto-invoke disabled or no description); \
                                          still loadable by id."
                                     });
                                     ui.monospace(format!("{:<30}", s.id));

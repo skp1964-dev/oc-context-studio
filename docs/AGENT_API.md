@@ -1,38 +1,47 @@
 # Agent API: MCP server and HTTP/REST analysis
 
-OC Context Studio now exposes its main context-management capabilities as an
-agent-facing tool catalog. The first transport is an MCP server over stdio;
-the capability layer is transport-agnostic so a future HTTP transport can reuse
-it.
+> **Design revision (2026-12-19):** the primary agent-facing integration is now
+> the plugin package (`docs/PLUGINS.md`): composer commands, a typed RPC
+> contract and opt-in read-only tools. The MCP server below is a
+> **compatibility surface** for clients that cannot load a plugin. It is no
+> longer selected by profile presets, and it is read-only by default.
+
+OC Context Studio exposes its context-management capabilities through a
+transport-agnostic tool catalog. The MCP stdio server below is one transport;
+a future HTTP transport can reuse the same capability layer.
 
 ## Implemented surface
 
 Run the server with:
 
 ```sh
-ocstudio-cli mcp serve            # full tool set
-ocstudio-cli mcp serve --read-only
+ocstudio-cli mcp serve                    # read-only tool set (default)
+ocstudio-cli mcp serve --allow-mutations  # legacy 22-tool management surface
 ```
 
 MCP clients discover tools with `tools/list` and invoke them with
 `tools/call`. The server speaks newline-delimited JSON-RPC 2.0, advertises
-protocol version `2025-11-25` (and negotiates the older MCP versions), and
+protocol version `2026-07-28` (and negotiates the older MCP versions), and
 implements `initialize`, `ping`, `tools/list` and `tools/call`. It does not
 listen on a network socket and needs no authentication: it inherits the local
 user's process permissions.
 
-### Adding it to an OpenCode profile
+### Compatibility use
+
+Normal profiles should use the plugin package. The MCP server is kept for
+clients that cannot load an OpenCode plugin, and profile presets no longer
+select the `ocstudio` server. Adding it explicitly still works for legacy
+setups:
 
 ```sh
-ocstudio-cli mcp add-local ocstudio -- ocstudio-cli mcp serve
+ocstudio-cli mcp add-local ocstudio -- ocstudio-cli mcp serve --allow-mutations
 ocstudio-cli profile set <profile> --add-mcp ocstudio
 ocstudio-cli apply <profile>
 ```
 
-For a smaller read-only surface, use
-`ocstudio-cli mcp serve --read-only` in the server command. The managed library
-is still profile-only; use `ocstudio-cli mcp export ocstudio --enable` if a
-plain OpenCode session should discover the server too.
+Omit `--allow-mutations` for a read-only surface. The managed library is still
+profile-only; use `ocstudio-cli mcp export ocstudio --enable` if a plain
+OpenCode session should discover the server too.
 
 ### Architecture
 
@@ -40,7 +49,7 @@ plain OpenCode session should discover the server too.
 |---|---|
 | `crates/core/src/agent_api.rs` | Tool specs, argument validation and dispatch; returns JSON and has no transport code |
 | `crates/core/src/mcp_server.rs` | JSON-RPC stdio transport, discovery, result framing and read-only filtering |
-| `crates/cli/src/main.rs` | `ocstudio-cli mcp serve [--read-only]` |
+| `crates/cli/src/main.rs` | `ocstudio-cli mcp serve [--allow-mutations]` |
 
 The tool catalog is also the contract for any future REST or Streamable HTTP
 adapter. A new transport only has to frame `agent_api::tool_specs()` and
@@ -92,9 +101,9 @@ deliberately not exposed as tools.
 
 ### Read-only mode
 
-`--read-only` removes all non-read-only tools from `tools/list`, rejects calls
-to them, and changes the server instructions. This is useful when an agent only
-needs discovery and budget inspection.
+Read-only is the default: non-read-only tools are removed from `tools/list`,
+calls to them are rejected, and the server instructions say so. Pass
+`--allow-mutations` on start to expose the legacy full tool set.
 
 ## Could ocstudio expose a REST API?
 

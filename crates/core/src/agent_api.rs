@@ -593,6 +593,7 @@ pub fn call_tool(name: &str, args: Value) -> Result<Value, ToolError> {
                 model: args.model,
                 window: args.window,
                 description: args.description,
+                subagents: None,
             };
             let warnings = ops::apply_profile_edits(&mut profile, &edits, &inventory);
             profile::save(&profile)?;

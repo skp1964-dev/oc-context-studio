@@ -377,7 +377,9 @@ to avoid creating or changing their sessions during verification.
   title/metadata/permissions/archived only.
 * Global runtime MCP disable through `/api/experimental/mcp/{server}`: it is a
   process-wide in-memory overlay, not per session. Do not use it for profiles.
-* Desktop plugin UI: separate project.
+* Desktop plugin UI: ships in the unified plugin package
+  (`plugins/ocstudio/gui`, contract 1.22); separate registration is retired
+  (P0 design revision, 2026-12-19).
 
 ## 10. Tests and acceptance
 

@@ -13,8 +13,9 @@ OpenCode assembles a fixed prompt before the user's first token:
    least one tool in the session snapshot;
 4. `AGENTS.md` / `instructions` files.
 
-None of it is free, and none of it is scoped to the task. On the machine this
-project was built for:
+None of it is free, and none of it is scoped to the task. The table below is the
+historical measurement that motivated the project (2026-12 snapshot); run
+`ocstudio-cli scan` for current values.
 
 | Metric | Before | After the first cleanup |
 |---|---|---|
@@ -222,7 +223,7 @@ Each server receives one JSON-RPC request:
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize",
- "params":{"protocolVersion":"2025-11-25","capabilities":{},
+ "params":{"protocolVersion":"2026-07-28","capabilities":{},
            "clientInfo":{"name":"ocstudio","version":"0.1.0"}}}
 ```
 
@@ -306,13 +307,19 @@ Permission generation is order-sensitive:
 ```yaml
 - { action: skill, resource: "*", effect: deny }
 - { action: skill, resource: "<selected>", effect: allow }      # per skill
-- { action: "*_*", resource: "*", effect: deny }                # every MCP tool
+- { action: subagent, resource: "*", effect: deny }             # new profiles
+- { action: subagent, resource: "<allowed>", effect: allow }    # allowlist
+- { action: "<server>_*", resource: "*", effect: deny }         # per known server
 - { action: "<server>_*", resource: "*", effect: allow }        # per server
 ```
 
-`*_*` also catches the two MCP resource tools; the intent is "no MCP by
-default". Server tool names are normalised by OpenCode to `<server>_<tool>`,
-which is why the allow rule is a prefix glob.
+Per-server denies cover every known server that is not selected; a broad `*_*`
+deny is deliberately avoided because it also hides built-in underscore-named
+tools. Server tool names are normalised by OpenCode to `<server>_<tool>`, which
+is why the allow rule is a prefix glob. New profiles deny subagents by default
+(a child uses its own permissions); list IDs in `Profile.subagents` to allow
+them. Native policies are a hard outer bound and are not expressed as
+permission rules.
 
 ## 9.5 Onboarding library
 
@@ -371,20 +378,23 @@ replacement and comment preservation.
 `agent_api.rs` is a transport-agnostic tool catalog: it describes the
 input schemas, read-only/destructive flags and handlers for the context
 operations, and returns JSON. `mcp_server.rs` wraps that catalog in an MCP
-stdio server: newline-delimited JSON-RPC 2.0, protocol version `2025-11-25`
+stdio server: newline-delimited JSON-RPC 2.0, protocol version `2026-07-28`
 (with older-version negotiation), `initialize`, `ping`, `tools/list` and
-`tools/call`. `ocstudio-cli mcp serve [--read-only]` starts it.
+`tools/call`. `ocstudio-cli mcp serve` starts it **read-only by default**;
+`--allow-mutations` restores the legacy mutating tool set.
 
 The server is local-only and needs no authentication because it inherits the
-caller's user permissions. There is no listener. `--read-only` removes
-mutating tools from discovery and rejects calls to them. The catalog covers
+caller's user permissions. There is no listener. Read-only is the default
+(mutating tools are removed from discovery and calls to them are rejected);
+`--allow-mutations` restores the legacy full tool set. The catalog covers
 inventory, profiles, budgets, skills, managed MCP servers, applying/reverting,
 measurement and model tests; interactive launch, project/session browsing and
 plugin management stay CLI-only.
 
-The server is itself an MCP server managed by OC Context Studio: adding it to a
-profile gives that profile's agent the ocstudio tools, and its tool set is
-subject to the same profile allowlist as every other server. HTTP and REST
+The server is a compatibility surface, not the primary integration. Adding the
+legacy `ocstudio` server to a profile still gives that profile's agent the
+ocstudio tools; presets no longer select it, and `doctor` warns when it is
+selected. The primary surface is the plugin package (`docs/PLUGINS.md`). HTTP and REST
 transport options are analyzed in `docs/AGENT_API.md`; the recommendation is
 to add Streamable HTTP MCP before a bespoke REST facade, and to keep
 `agent_api` as the single capability contract.
@@ -425,14 +435,17 @@ The runtime config starts from the user's **global** config and overrides only
 what the profile owns:
 
 - `model`, `default_agent`
-- `skills`, `instructions`
-- top-level `permissions` (the profile rules)
+- `skills`, `instructions` (merged with the user's explicit sources)
 - `mcp.servers` (every inventory server, disabled unless selected)
-- `agents.<profile>` (description, mode, model, permissions)
+- `agents.<profile>` (description, mode, model, profile permissions)
 
-Everything else is inherited: plugins, provider definitions, all servers, all
-skills. The global config is read once and treated as immutable; the user can
-edit it while profiles are active.
+Everything else is inherited, including `plugins`, `policies` and top-level
+`permissions`: global rules stay first and the generated agent's profile rules
+append after them (last-match-wins). Literal provider credentials
+(`settings.apiKey`, TLS passphrases, sensitive headers) are stripped from the
+runtime copy; `{env:...}`/`{identity:...}` references and the native auth store
+remain the credential source. The global config is read once and treated as
+immutable; the user can edit it while profiles are active.
 
 Both agents (soft + hard apply) carry the profile rules as:
 
@@ -708,7 +721,9 @@ enough to OCX's to migrate.
 
 ## 15. Roadmap
 
-1. `inherit_plugins` for runtime launches.
+1. Design revision P0 follow-ups: stable 2.6.4 compatibility probe, native tool
+   snapshot in apply/launch rules, MCP skills, catalog projection
+   (`docs/design-revision/P0-DECISIONS.md`).
 2. Per-project overlay and a discovery policy (`ignore project config`).
 3. Description trimming with backups, guided by measured cost.
 4. Usage-driven suggestions from the OpenCode session DB (skills never loaded).

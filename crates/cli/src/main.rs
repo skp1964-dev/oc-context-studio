@@ -97,6 +97,10 @@ enum Cmd {
         json: bool,
         #[arg(long)]
         cwd: Option<PathBuf>,
+        /// Also fetch the effective model-visible tool list from the live
+        /// ocstudio plugin RPC (includes app/client MCP servers not in config).
+        #[arg(long)]
+        native: bool,
     },
     /// List projects exposed by the running OpenCode service.
     Projects {
@@ -236,7 +240,12 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum ProfileCmd {
-    List,
+    /// List saved profiles.
+    List {
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Remove the OC Context Studio profile overlay from a session.
     Unapply {
         /// Session ID to remove the OC Context Studio overlay from.
@@ -287,11 +296,15 @@ enum SkillCmd {
 
 #[derive(Subcommand)]
 enum McpCmd {
-    /// Run ocstudio as an MCP server on stdio for agent tool discovery.
+    /// Run ocstudio as a read-only MCP server on stdio (compatibility surface).
+    /// Mutating management tools require --allow-mutations.
     Serve {
-        /// Expose only read-only tools.
+        /// Accepted for compatibility; read-only is now the default.
         #[arg(long)]
         read_only: bool,
+        /// Expose the legacy mutating management tools (22 tools). Off by default.
+        #[arg(long)]
+        allow_mutations: bool,
     },
     /// Add a remote (Streamable HTTP) MCP server.
     AddRemote {
@@ -348,7 +361,9 @@ enum PluginCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Register the OpenCode (server) plugin in the global config.
+    /// Register the unified plugin package (server + RPC + Desktop GUI) in the
+    /// OpenCode config. Native `opencode plugin add` is the preferred path for
+    /// published packages; this command writes a local package entry.
     RegisterOpencode {
         /// Which config to write: the real global config, or the project's.
         #[arg(long, value_enum, default_value = "global")]
@@ -372,17 +387,18 @@ enum PluginCmd {
         #[arg(long, value_name = "PATH")]
         config: Option<PathBuf>,
     },
-    /// Copy the Desktop plugin into the plugin dir and record it.
+    /// Deprecated: register the unified package so Desktop loads its GUI part
+    /// (same plugins entry as register-opencode).
     #[command(alias = "register-rune")]
     RegisterDesktop {
-        /// Source plugin folder (default: the resolved install path).
+        /// Package folder to register (default: the resolved install path).
         #[arg(long, value_name = "PATH")]
         dir: Option<PathBuf>,
-        /// Override the target plugin dir.
+        /// Ignored (kept for CLI compatibility).
         #[arg(long, value_name = "PATH")]
         target: Option<PathBuf>,
     },
-    /// Remove the Desktop plugin folder this tool copied.
+    /// Deprecated: remove the unified package entry (same as unregister-opencode).
     #[command(alias = "unregister-rune")]
     UnregisterDesktop,
     /// Validate plugin registrations and discoverability.
@@ -420,6 +436,12 @@ struct SetArgs {
     window: Option<usize>,
     #[arg(long)]
     description: Option<String>,
+    /// Allow these subagent IDs (repeatable). Others stay denied.
+    #[arg(long = "subagent", action = clap::ArgAction::Append)]
+    subagent: Vec<String>,
+    /// Deny every subagent (the default for new profiles).
+    #[arg(long, conflicts_with = "subagent")]
+    deny_all_subagents: bool,
 }
 
 fn inv(cwd: Option<PathBuf>) -> Result<Inventory> {
@@ -440,8 +462,16 @@ fn main() {
 
 fn run() -> Result<()> {
     match Cli::parse().cmd {
-        Cmd::Scan { json, cwd } => {
-            let i = inv(cwd)?;
+        Cmd::Scan { json, cwd, native } => {
+            let mut i = inv(cwd)?;
+            if native {
+                match workspace::effective_tools() {
+                    Ok(tools) => inventory::augment_with_native_tools(&mut i, tools),
+                    Err(error) => i
+                        .warnings
+                        .push(format!("native tool snapshot unavailable: {error}")),
+                }
+            }
             if json {
                 println!("{}", serde_json::to_string_pretty(&i)?);
             } else {
@@ -611,7 +641,11 @@ fn run() -> Result<()> {
             }
         },
         Cmd::Mcp { cmd } => match cmd {
-            McpCmd::Serve { read_only } => {
+            McpCmd::Serve {
+                read_only,
+                allow_mutations,
+            } => {
+                let read_only = read_only || !allow_mutations;
                 ocstudio_core::mcp_server::serve(read_only)?;
             }
             McpCmd::AddRemote {
@@ -731,31 +765,50 @@ fn run() -> Result<()> {
             }
         }
         Cmd::Profile { cmd } => match cmd {
-            ProfileCmd::List => {
+            ProfileCmd::List { json } => {
                 let profiles = profile::list_profiles()?;
-                let width = profiles
-                    .iter()
-                    .map(|p| {
-                        p.model
-                            .as_deref()
-                            .unwrap_or("(provider default)")
-                            .chars()
-                            .count()
-                    })
-                    .max()
-                    .unwrap_or(20)
-                    .clamp(20, 60);
-                for p in &profiles {
-                    println!(
-                        "{:<20} {:<width$} skills={:<4} servers={:<3} window={:<7} {}",
-                        p.name,
-                        p.model.as_deref().unwrap_or("(provider default)"),
-                        p.skills.len(),
-                        p.servers.len(),
-                        p.model_context,
-                        p.description,
-                        width = width
-                    );
+                if json {
+                    let items: Vec<serde_json::Value> = profiles
+                        .iter()
+                        .map(|p| {
+                            serde_json::json!({
+                                "name": p.name,
+                                "description": p.description,
+                                "model": p.model,
+                                "model_context": p.model_context,
+                                "skills": p.skills.len(),
+                                "servers": p.servers.len(),
+                                "hard_off": p.hard_off.len(),
+                                "launch_cwd": p.launch_cwd,
+                            })
+                        })
+                        .collect();
+                    println!("{}", serde_json::to_string_pretty(&items)?);
+                } else {
+                    let width = profiles
+                        .iter()
+                        .map(|p| {
+                            p.model
+                                .as_deref()
+                                .unwrap_or("(provider default)")
+                                .chars()
+                                .count()
+                        })
+                        .max()
+                        .unwrap_or(20)
+                        .clamp(20, 60);
+                    for p in &profiles {
+                        println!(
+                            "{:<20} {:<width$} skills={:<4} servers={:<3} window={:<7} {}",
+                            p.name,
+                            p.model.as_deref().unwrap_or("(provider default)"),
+                            p.skills.len(),
+                            p.servers.len(),
+                            p.model_context,
+                            p.description,
+                            width = width
+                        );
+                    }
                 }
             }
             ProfileCmd::Unapply { session } => {
@@ -794,6 +847,13 @@ fn run() -> Result<()> {
                     model: a.model,
                     window: a.window,
                     description: a.description,
+                    subagents: if !a.subagent.is_empty() {
+                        Some(a.subagent)
+                    } else if a.deny_all_subagents {
+                        Some(Vec::new())
+                    } else {
+                        None
+                    },
                 };
                 for w in ops::apply_profile_edits(&mut p, &edits, &i) {
                     eprintln!("warning: {w}");
@@ -978,13 +1038,14 @@ fn run() -> Result<()> {
             }
             PluginCmd::RegisterDesktop { dir, target } => {
                 let r = plugin::register_desktop(dir, target)?;
-                println!("registered Desktop plugin:");
-                println!("  dir:      {}", r.dir.display());
-                println!("  contract: {}", r.contract_min);
-                println!(
-                    "Restart OpenCode Desktop, then run /ocstudio (or launch with --plugin-dir {})",
-                    r.dir.display()
+                eprintln!(
+                    "note: `register-desktop` is deprecated; the Desktop GUI part ships in the unified package and registers with the same plugins entry"
                 );
+                println!("registered OC Context Studio plugin (server + GUI):");
+                println!("  package:  {}", r.source.display());
+                println!("  gui:      {}", r.dir.display());
+                println!("  contract: {}", r.contract_min);
+                println!("Restart OpenCode Desktop, then find OC Context Studio in the extensions/settings or run /ocstudio.");
             }
             PluginCmd::UnregisterDesktop => {
                 let removed = plugin::unregister_desktop()?;
@@ -1083,7 +1144,7 @@ fn print_scan(i: &Inventory) {
     let advertised = i
         .skills
         .iter()
-        .filter(|s| s.autoinvoke && !s.globally_denied)
+        .filter(|s| s.advertised() && !s.globally_denied && !s.policy_denied)
         .count();
     println!(
         "skills: {} ({} advertised, {} denied globally)",
@@ -1095,10 +1156,17 @@ fn print_scan(i: &Inventory) {
         "  catalog tokens: ~{} (visible)",
         i.skills
             .iter()
-            .filter(|s| !s.globally_denied)
+            .filter(|s| s.advertised() && !s.globally_denied && !s.policy_denied)
             .map(|s| s.tokens)
             .sum::<usize>()
     );
+    if i.skills.iter().any(|s| s.policy_denied) || i.servers.iter().any(|s| s.policy_denied) {
+        println!(
+            "  blocked by policy: {} skills, {} MCP servers",
+            i.skills.iter().filter(|s| s.policy_denied).count(),
+            i.servers.iter().filter(|s| s.policy_denied).count()
+        );
+    }
     println!(
         "  roots: {}",
         i.roots
@@ -1113,6 +1181,14 @@ fn print_scan(i: &Inventory) {
         i.servers.iter().filter(|s| !s.disabled).count(),
         i.servers.iter().filter(|s| s.measured).count()
     );
+    if !i.native_tools.is_empty() {
+        let native_namespaces = i.servers.iter().filter(|s| s.source == "native").count();
+        println!(
+            "native tools: {} bound to {} MCP namespace(s) not in config",
+            i.native_tools.len(),
+            native_namespaces
+        );
+    }
     println!(
         "instructions: ~{} tokens ({} files)",
         i.instruction_tokens,

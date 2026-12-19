@@ -31,8 +31,7 @@ override_dh_auto_install:
 	install -Dm644 packaging/ocstudio.svg \
 		debian/oc-context-studio/usr/share/icons/hicolor/scalable/apps/ocstudio.svg
 	install -d debian/oc-context-studio/usr/share/ocstudio/plugins
-	cp -r plugins/opencode debian/oc-context-studio/usr/share/ocstudio/plugins/opencode
-	cp -r plugins/desktop debian/oc-context-studio/usr/share/ocstudio/plugins/desktop
+	cp -r plugins/ocstudio debian/oc-context-studio/usr/share/ocstudio/plugins/ocstudio
 	install -d debian/oc-context-studio/usr/share/bash-completion/completions
 	printf '%s\n' 'source <(COMPLETE=bash /usr/bin/ocstudio-cli)' \
 		> debian/oc-context-studio/usr/share/bash-completion/completions/ocstudio-cli

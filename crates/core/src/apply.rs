@@ -93,6 +93,100 @@ fn global_config() -> serde_json::Value {
 }
 
 fn runtime_config(profile: &Profile, inv: &Inventory) -> serde_json::Value {
+    runtime_config_from(profile, inv, global_config())
+}
+
+/// v2 `skills` may be an array of sources or an object with `paths`/`urls`.
+/// Add the extra directories without dropping the user's own entries.
+fn add_skill_paths(skills: &mut serde_json::Value, dirs: &[String]) {
+    let push = |items: &mut Vec<serde_json::Value>| {
+        for dir in dirs {
+            if !items.iter().any(|v| v.as_str() == Some(dir.as_str())) {
+                items.push(json!(dir));
+            }
+        }
+    };
+    match skills {
+        serde_json::Value::Array(items) => push(items),
+        serde_json::Value::Object(obj) => {
+            let paths = obj.entry("paths".to_string()).or_insert_with(|| json!([]));
+            if let serde_json::Value::Array(items) = paths {
+                push(items);
+            } else {
+                *paths = json!(dirs);
+            }
+        }
+        other => *other = json!(dirs),
+    }
+}
+
+/// A value that references the native credential store or environment is safe
+/// to copy; a literal secret is not.
+fn is_credential_reference(value: &serde_json::Value) -> bool {
+    value
+        .as_str()
+        .map(|s| s.contains("{env:") || s.contains("{identity:") || s.contains("{file:"))
+        .unwrap_or(false)
+}
+
+fn is_sensitive_header(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name == "authorization"
+        || name == "proxy-authorization"
+        || name.contains("api-key")
+        || name.contains("apikey")
+        || name.contains("token")
+        || name.contains("secret")
+}
+
+/// Strict mode must reference credentials, not copy them. Provider definitions
+/// stay (custom gateways remain usable), but literal credential fields are
+/// removed from the generated runtime config. `{env:...}`-style references and
+/// the native auth store remain available to the isolated runtime.
+fn strip_provider_credentials(base: &mut serde_json::Value) {
+    if let Some(providers) = base.get_mut("providers").and_then(|v| v.as_object_mut()) {
+        for provider in providers.values_mut() {
+            if let Some(settings) = provider.get_mut("settings").and_then(|v| v.as_object_mut()) {
+                if settings
+                    .get("apiKey")
+                    .map(|v| !is_credential_reference(v))
+                    .unwrap_or(false)
+                {
+                    settings.remove("apiKey");
+                }
+                if let Some(tls) = settings.get_mut("tls").and_then(|v| v.as_object_mut()) {
+                    tls.remove("passphrase");
+                }
+            }
+            if let Some(headers) = provider.get_mut("headers").and_then(|v| v.as_object_mut()) {
+                headers.retain(|name, value| {
+                    !is_sensitive_header(name) || is_credential_reference(value)
+                });
+            }
+        }
+    }
+    // Deprecated V1 `provider` entries: [id, config].
+    if let Some(entries) = base.get_mut("provider").and_then(|v| v.as_array_mut()) {
+        for entry in entries {
+            if let Some(options) = entry
+                .get_mut(1)
+                .and_then(|v| v.get_mut("options"))
+                .and_then(|v| v.as_object_mut())
+            {
+                options.remove("apiKey");
+                options.remove("headers");
+            }
+        }
+    }
+}
+
+/// Build the strict runtime config from an in-memory global config document.
+/// Kept separate from `global_config()` so the merge is testable.
+fn runtime_config_from(
+    profile: &Profile,
+    inv: &Inventory,
+    mut base: serde_json::Value,
+) -> serde_json::Value {
     let mut servers = serde_json::Map::new();
     for server in &inv.servers {
         let mut cfg = server.config.clone();
@@ -103,20 +197,35 @@ fn runtime_config(profile: &Profile, inv: &Inventory) -> serde_json::Value {
     }
 
     let skills_dir = global_config_dir().join("skills");
-    let mut skills = Vec::new();
+    let mut extra_skill_dirs = Vec::new();
     if skills_dir.is_dir() {
-        skills.push(skills_dir.to_string_lossy().to_string());
+        extra_skill_dirs.push(skills_dir.to_string_lossy().to_string());
     }
     let managed = crate::library::skills_dir();
     if managed.is_dir() {
-        skills.push(managed.to_string_lossy().to_string());
+        extra_skill_dirs.push(managed.to_string_lossy().to_string());
     }
+    // Preserve explicit `skills` sources from the global config; they are
+    // combined with the global skills directory and the managed library.
+    let mut skills = base.get("skills").cloned().unwrap_or_else(|| json!([]));
+    add_skill_paths(&mut skills, &extra_skill_dirs);
 
-    let mut instructions: Vec<String> = inv
-        .instruction_files
-        .iter()
-        .map(|p| p.to_string_lossy().to_string())
-        .collect();
+    let mut instructions: Vec<String> = base
+        .get("instructions")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    for path in &inv.instruction_files {
+        let path = path.to_string_lossy().to_string();
+        if !instructions.contains(&path) {
+            instructions.push(path);
+        }
+    }
     for extra in &profile.extra_instructions {
         if !instructions.contains(extra) {
             instructions.push(extra.clone());
@@ -129,14 +238,10 @@ fn runtime_config(profile: &Profile, inv: &Inventory) -> serde_json::Value {
         .map(|r| json!({"action": r.action, "resource": r.resource, "effect": r.effect}))
         .collect();
 
-    // Start from the global config so custom providers (e.g. basalt) and
-    // environment settings remain available. Plugins stay out: they can inject
-    // context and are not needed for provider definitions.
-    let mut base = global_config();
-    if let Some(object) = base.as_object_mut() {
-        object.remove("plugin");
-        object.remove("plugins");
-    }
+    // Strict mode preserves the user's global plugins (including this
+    // project's plugin), policies, permissions and explicit sources. Only
+    // literal provider credentials are stripped; references stay.
+    strip_provider_credentials(&mut base);
 
     let mcp_timeout = base.get("mcp").and_then(|m| m.get("timeout")).cloned();
     base["default_agent"] = json!(profile.agent_id());
@@ -145,7 +250,8 @@ fn runtime_config(profile: &Profile, inv: &Inventory) -> serde_json::Value {
     }
     base["skills"] = json!(skills);
     base["instructions"] = json!(instructions);
-    base["permissions"] = json!(rules.clone());
+    // Top-level `permissions` stays the user's global ruleset; the generated
+    // agent's rules are appended after them natively (last-match-wins).
 
     let mut mcp = serde_json::Map::new();
     if let Some(timeout) = mcp_timeout {
@@ -1023,6 +1129,68 @@ mod tests {
         assert_eq!(shell_quote("abc"), "'abc'");
         assert_eq!(shell_quote("a b'c"), "'a b'\\''c'");
         assert_eq!(shell_quote(""), "''");
+    }
+
+    #[test]
+    fn runtime_preserves_global_rules_plugins_and_sources() {
+        use crate::inventory::Inventory;
+        let profile = Profile::new("x");
+        let inv = Inventory {
+            skills: vec![],
+            servers: vec![],
+            policies: vec![],
+            native_tools: vec![],
+            instruction_files: vec![],
+            instruction_tokens: 0,
+            roots: vec![],
+            config_path: None,
+            warnings: vec![],
+        };
+        let global_permissions = json!([{"action": "shell", "resource": "*", "effect": "deny"}]);
+        let base = json!({
+            "permissions": global_permissions.clone(),
+            "policies": [{"action": "plugin.use", "resource": "*", "effect": "deny"}],
+            "plugins": ["ocstudio-plugin", {"package": "/p/other", "options": {"a": 1}}],
+            "skills": ["./team-skills", "https://example.com/catalog"],
+            "instructions": ["~/extra.md"],
+            "providers": {
+                "basalt": {"settings": {"apiKey": "literal-secret", "baseURL": "https://x"}},
+                "envref": {
+                    "settings": {"apiKey": "{env:MY_KEY}"},
+                    "headers": {"Authorization": "Bearer literal", "X-Foo": "bar"}
+                }
+            }
+        });
+        let out = runtime_config_from(&profile, &inv, base);
+
+        assert_eq!(out["permissions"], global_permissions);
+        assert_eq!(
+            out["policies"],
+            json!([{"action": "plugin.use", "resource": "*", "effect": "deny"}])
+        );
+        assert_eq!(
+            out["plugins"],
+            json!(["ocstudio-plugin", {"package": "/p/other", "options": {"a": 1}}])
+        );
+        let skills = out["skills"].as_array().unwrap();
+        assert!(skills.iter().any(|v| v == "./team-skills"));
+        assert!(skills.iter().any(|v| v == "https://example.com/catalog"));
+        let instructions = out["instructions"].as_array().unwrap();
+        assert!(instructions.iter().any(|v| v == "~/extra.md"));
+
+        let basalt = out["providers"]["basalt"]["settings"].as_object().unwrap();
+        assert!(!basalt.contains_key("apiKey"));
+        assert_eq!(basalt["baseURL"], "https://x");
+        let envref = out["providers"]["envref"].as_object().unwrap();
+        assert_eq!(envref["settings"]["apiKey"], "{env:MY_KEY}");
+        let headers = envref["headers"].as_object().unwrap();
+        assert!(!headers.contains_key("Authorization"));
+        assert_eq!(headers["X-Foo"], "bar");
+
+        // The generated agent carries the profile rules after the global ones
+        // (OpenCode appends agent rules after top-level permissions).
+        assert!(out["agents"][profile.agent_id()]["permissions"].is_array());
+        assert_eq!(out["default_agent"], profile.agent_id());
     }
 
     #[test]

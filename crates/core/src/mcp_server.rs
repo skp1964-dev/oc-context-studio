@@ -11,13 +11,18 @@ use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 
 const SERVER_NAME: &str = "ocstudio";
-const LATEST_PROTOCOL_VERSION: &str = "2025-11-25";
-const SUPPORTED_PROTOCOL_VERSIONS: &[&str] =
-    &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const LATEST_PROTOCOL_VERSION: &str = "2026-07-28";
+const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &[
+    "2026-07-28",
+    "2025-11-25",
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05",
+];
 
 const INSTRUCTIONS: &str = "OC Context Studio manages OpenCode profiles, skills, MCP servers and context budgets. Start with scan, profile_list and profile_show. Use profile_set then apply to change what an agent sees, and skill_new/skill_add plus profile_set to make a skill available. All tools return JSON. Mutating tools write user configuration; prefer targeted changes. Interactive launch, project/session browsing and plugin management remain CLI-only.";
 
-const READ_ONLY_INSTRUCTIONS: &str = "OC Context Studio is running in read-only MCP mode. Only discovery and inspection tools are exposed. Restart without --read-only to manage profiles, skills or MCP servers.";
+const READ_ONLY_INSTRUCTIONS: &str = "OC Context Studio is running in read-only MCP mode. Only discovery and inspection tools are exposed. Mutating management tools require starting the server with --allow-mutations.";
 
 const RPC_PARSE_ERROR: i64 = -32700;
 const RPC_INVALID_REQUEST: i64 = -32600;

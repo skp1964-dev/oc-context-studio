@@ -467,24 +467,27 @@ default: the server is listed but does not connect or add instructions until you
 enable it or select it in a profile. In the GUI, managed servers have a small
 `export` button in the MCP tab.
 
-### Use ocstudio from agents (MCP server)
+### Use ocstudio from agents (plugin package, MCP compatibility)
 
-`ocstudio-cli mcp serve` runs ocstudio as an MCP server on stdio. Agents that
-support local MCP servers can discover and call tools for inventory, profiles,
-skills, managed MCP servers, budgets and model tests.
+The primary agent-facing surface is the plugin package (`plugins/ocstudio`):
+composer commands, a typed RPC contract and opt-in read-only tools
+(`agentTools: true`). See `PLUGINS.md`.
 
-Add it to a profile:
+`ocstudio-cli mcp serve` remains as a compatibility MCP server on stdio for
+clients that cannot load an OpenCode plugin. It is read-only by default
+(`--allow-mutations` restores the legacy 22-tool management surface), and
+profile presets no longer select it. To add it explicitly to a legacy profile:
 
 ```sh
-ocstudio-cli mcp add-local ocstudio -- ocstudio-cli mcp serve
+ocstudio-cli mcp add-local ocstudio -- ocstudio-cli mcp serve --allow-mutations
 ocstudio-cli profile set <profile> --add-mcp ocstudio
 ocstudio-cli apply <profile>
 ```
 
 Tool names are prefixed by the MCP server name (for example `ocstudio_scan`).
-Use `ocstudio-cli mcp serve --read-only` to expose only inspection tools.
-Interactive launch, project/session browsing and plugin management stay in the
-CLI. The full tool catalog and the HTTP/REST analysis are in
+Omit `--allow-mutations` for inspection only. Interactive launch,
+project/session browsing and plugin management stay in the CLI. The full tool
+catalog and the HTTP/REST analysis are in
 [AGENT_API.md](AGENT_API.md).
 
 To make the server visible to plain OpenCode sessions too:
@@ -498,7 +501,7 @@ ocstudio-cli mcp export ocstudio --enable
 ```
 ocstudio-cli completions <bash|zsh|fish|powershell|elvish>   # static script
 # dynamic bash: source <(COMPLETE=bash ocstudio-cli)
-ocstudio-cli scan [--json] [--cwd DIR]
+ocstudio-cli scan [--json] [--cwd DIR] [--native]
 ocstudio-cli doctor [PROFILE] [--cwd DIR]
 ocstudio-cli models [--recent] [--refresh] [--json]
 ocstudio-cli skill add SOURCE [--id ID] [--force]
@@ -507,7 +510,7 @@ ocstudio-cli skill list
 ocstudio-cli skill remove ID
 ocstudio-cli mcp add-remote NAME --url URL [--header K=V]... [--force]
 ocstudio-cli mcp add-local NAME [--env K=V]... [--cwd DIR] [--force] -- CMD [ARGS...]
-ocstudio-cli mcp serve [--read-only]
+ocstudio-cli mcp serve [--allow-mutations] [--read-only]
 ocstudio-cli mcp export NAME [--enable] [--force]
 ocstudio-cli mcp list
 ocstudio-cli mcp remove NAME
@@ -521,7 +524,7 @@ ocstudio-cli sessions [--project ID] [--cwd DIR] [--limit N] [--all] [--children
 ocstudio-cli launch --session ID [--profile NAME] [--use-desktop] [--choose]
 ocstudio-cli profile unapply --session ID
 ocstudio-cli revert PROFILE
-ocstudio-cli profile list
+ocstudio-cli profile list [--json]
 ocstudio-cli profile new NAME [--preset full|lean|empty] [--from PROFILE]
 ocstudio-cli profile show NAME
 ocstudio-cli profile delete NAME
@@ -529,10 +532,11 @@ ocstudio-cli profile set NAME [--add-skill ID]... [--rm-skill ID]...
                        [--add-mcp NAME]... [--rm-mcp NAME]...
                        [--hard-off NAME]... [--model P/M] [--window N]
                        [--description TEXT]
+                       [--subagent ID]... [--deny-all-subagents]
 ocstudio-cli plugin status [--json]
 ocstudio-cli plugin register-opencode [--scope global|project] [--package SPEC] [--force] [--dry-run]
 ocstudio-cli plugin unregister-opencode
-ocstudio-cli plugin register-desktop [--dir PATH] [--target PATH]
+ocstudio-cli plugin register-desktop [--dir PATH]   # deprecated alias, same entry
 ocstudio-cli plugin unregister-desktop
 ocstudio-cli plugin doctor
 ocstudio-cli plugin-handshake
@@ -555,23 +559,25 @@ Exit codes: `0` success, `1` error (message on stderr).
 
 ### Plugin surfaces
 
-The studio ships two thin JS plugin surfaces that shell out to `ocstudio-cli`:
+The studio ships **one** plugin package (`plugins/ocstudio`):
 
-- **OpenCode plugin** (`plugins/opencode`) — registers an `/ocstudio` command
-  plus tools (`ocstudio_profile_list`, `ocstudio_budget`, `ocstudio_apply_profile`,
-  …) in the OpenCode server.
-- **Desktop plugin** (`plugins/desktop`) — adds an "OC Context Studio" palette command,
-  keybind and panel to the OpenCode Desktop client.
+- **Server part** — `/ocstudio` composer command, the typed RPC contract and
+  opt-in read-only `ocstudio_*` tools (`agentTools: true`). No mutating agent
+  tool is registered.
+- **Desktop GUI part** — a Context Studio panel (profile list, budget, apply,
+  refresh) and commands, using the RPC through `Server.RpcAsync` (contract
+  1.22, `server-rpc` capability).
 
-Register them with the `ocstudio-cli plugin` commands above. `register-opencode` writes an
-entry into your real `~/.config/opencode/opencode.jsonc` (backed up first, never
-rewriting the rest of the file); `register-desktop` copies the plugin folder into
-`~/.config/ocstudio/runtime/desktop-plugins/ocstudio` and records the `ocstudio-cli` path for
-it. `ocstudio-cli plugin doctor` checks both registrations and binary discoverability.
+Management is native: add the package to the `plugins` array, or use
+`opencode plugin add ocstudio-plugin` once published. Desktop loads the GUI part
+from the same entry after approval. `ocstudio-cli plugin register-opencode`
+writes that local entry (backed up first, never rewriting the rest of the
+file); `register-desktop` is a deprecated alias that registers the same entry.
+`ocstudio-cli plugin doctor` validates the package and reports binary
+discoverability.
 
 ```sh
 ocstudio-cli plugin register-opencode
-ocstudio-cli plugin register-desktop     # then restart Desktop and run /ocstudio
 ocstudio-cli plugin status            # what's registered and where
 ocstudio-cli plugin doctor            # consistency + discoverability checks
 ```

@@ -22,7 +22,7 @@ install: build
 	install -d $(PLUGIN_DIR)
 	# Remove the former Rune plugin path so it is not loaded alongside Desktop.
 	rm -rf $(PLUGIN_DIR)/opencode $(PLUGIN_DIR)/desktop $(PLUGIN_DIR)/rune
-	cp -r plugins/opencode plugins/desktop $(PLUGIN_DIR)/
+	cp -r plugins/ocstudio $(PLUGIN_DIR)/
 	@echo "installed to $(PREFIX); plugins to $(PLUGIN_DIR); bash completion enabled"
 	@if test -x "$(PREFIX)/ocs"; then echo "note: old CLI path $(PREFIX)/ocs remains; remove it only if it is an OC Context Studio binary (cscope also uses ocs)"; fi
 

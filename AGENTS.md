@@ -65,8 +65,8 @@ or affect user data with the owner before implementing.
 
 ### Working agreement
 
-- The invariants and traps below describe the current implementation at commit
-  `bbc0696`. Some are expected to be superseded by this revision (plugin packaging,
+- The invariants and traps below describe the current implementation (updated
+  for P0 behaviour changes; original baseline commit `bbc0696`). Some are expected to be superseded by this revision (plugin packaging,
   default model tool surface, strict-runtime behavior, overlay primacy). Do not
   silently break them, and do not treat the advisory as automatically overriding the
   owner; update them in the same PR as the approved behavior change.
@@ -111,6 +111,7 @@ cargo test                     # core unit tests
 ./target/release/ocstudio-cli completions bash | head
 ./target/release/ocstudio-cli skill list
 ./target/release/ocstudio-cli mcp list
+scripts/plugin-contract.sh /usr/share/opencode-dev/opencode-cli dev-1500  # plugin package contract
 make install                   # ~/.local/bin
 make install-desktop           # menu entry + icon
 ```
@@ -154,6 +155,7 @@ crates/core/src/plugin.rs      plugin registration and maintenance
 crates/cli/src/main.rs         clap surface, project/session/launch commands
 crates/gui/src/main.rs         egui app, measurement thread, launcher dialog
 crates/gui/src/launcher.rs     launch target, project/session picker, profile overlay
+plugins/ocstudio/              one plugin package: server, RPC, Desktop GUI part
 packaging/                     .desktop templates, icon
 docs/                          DESIGN.md, PLAN.md, PLUGINS.md, AGENT_API.md,
                                USERGUIDE+TUTORIAL.md, design-revision/
@@ -162,9 +164,12 @@ docs/                          DESIGN.md, PLAN.md, PLUGINS.md, AGENT_API.md,
 ## Invariants (current implementation — change only with an approved design revision)
 
 1. **Permission order** is deny-first, allow-last: `skill *` deny → per-skill
-   allows, then per-server `<server>_*` deny → per-server allows. No broad
-   `*_*` deny in profiles (it also hides built-in underscore-named tools).
-   OpenCode uses last-match-wins.
+   allows, then `subagent *` deny → allowlisted subagents, then per-server
+   `<server>_*` deny → per-server allows. No broad `*_*` deny in profiles (it
+   also hides built-in underscore-named tools). OpenCode uses last-match-wins.
+   `Profile.subagents` is `Option<Vec<String>>`: `None` (legacy files) emits no
+   subagent rules, `Some([])` denies all, `Some(ids)` allowlists; presets and
+   new profiles start with `Some([])`.
 2. **MCP tool permission names** are `<server>_<tool>` (normalised by OpenCode).
    Never assume the raw tool name. Per-server denies use `<server>_*` globs.
 3. **Generated files are prefixed `ocstudio-`** and live in
@@ -177,7 +182,8 @@ docs/                          DESIGN.md, PLAN.md, PLUGINS.md, AGENT_API.md,
    unselected ones. Servers merge by name across config documents; omission
    cannot remove a global server.
 5. **Measurements** are `chars/4 + 25` tokens from `result.instructions` of a
-   JSON-RPC `initialize` (id 1, protocol 2025-11-25). Failures are stored with
+   JSON-RPC `initialize` (id 1, protocol 2026-07-28; older versions negotiate
+   down). Failures are stored with
    `error` and must not override the estimate.
 6. **Profile JSON is user data.** Add fields with `#[serde(default)]`; never
    require migrations.
@@ -192,13 +198,20 @@ docs/                          DESIGN.md, PLAN.md, PLUGINS.md, AGENT_API.md,
    merged into the inventory and runtime configs, not into default sessions.
    Cap skill trees (5 MB/500 files), skip symlinks, and keep `mcp.json` at 0600.
    Catalog installs download every entry's files under the same caps; reject
-   unsafe relative paths.
+   unsafe relative paths. Revision target (owner-confirmed 2026-12-20) is a
+   catalog/projection into native roots; this invariant stands until that lands.
 10. **The runtime config is a merge, not a replacement.** Start from the
     user's real global config (`dirs::config_dir()/opencode`, not the
     `OPENCODE_CONFIG_DIR` override) so custom providers such as `basalt` stay
-    usable; override only model/agent/skills/instructions/permissions/mcp and
-    inline the profile agent. Strip `plugin`/`plugins`, and write the runtime
-    file `0600`.
+    usable; override only model/agent/mcp and inline the profile agent. Keep
+    global `plugins`, `policies` and top-level `permissions`; append the profile
+    rules through the generated agent (agent rules run after global rules).
+    Merge explicit `skills`/`instructions` sources with the discovered global
+    skills dir, managed library and instruction files. Strip literal provider
+    credentials (`settings.apiKey`, TLS passphrase, sensitive literal headers)
+    from the copy; keep `{env:...}`/`{identity:...}` references — the native
+    auth store and inherited environment are the credential source. Write the
+    runtime file `0600`.
 11. **Session-scoped profile overlays.** `session.permission` persists a profile
     ruleset that layers on top of the agent's permissions (last-match-wins). The
     overlay is applied via `PATCH /api/session/{id}` and survives resume without
@@ -223,6 +236,26 @@ docs/                          DESIGN.md, PLAN.md, PLUGINS.md, AGENT_API.md,
     chooses `opencode-desktop://` (dev) or `opencode://` (stable). Session IDs
     are validated as `^ses[A-Za-z0-9._-]+$` before building URLs. Desktop stdio
     must be detached (`Stdio::null()`) to avoid blocking the launcher.
+16. **One plugin package.** `plugins/ocstudio/` (`ocstudio-plugin`) exports
+    `.`/`./server` (commands, RPC, opt-in read-only tools), `./rpc` (typed
+    contract) and `./gui-experimental` (`gui/plugin.toml`, Desktop contract
+    1.22, `server-rpc`). Native `plugins` array / `opencode plugin add` is the
+    management path; `ocstudio-cli plugin register-*` are compatibility shims.
+    No mutating agent tool is ever registered; `agentTools: true` opts into the
+    read-only `ocstudio_*` tools. The legacy MCP management server is
+    compatibility-only, defaults to read-only (`mcp serve --allow-mutations`
+    opts into mutations), and is excluded from profile presets.
+17. **Inventory respects native authority.** Policies (`policies` and
+    `experimental.policies`) are read project→global and mark skills/servers
+    `policy_denied`; budgets and full presets exclude them. The budget/full
+    preset only count advertised skills (`autoinvoke` and a description);
+    explicit `skills` sources are scanned (relative paths resolve from the
+    working directory; URLs are warned about, not scanned). `scan --native`
+    augments the inventory from the plugin RPC `tools` snapshot so
+    app/client MCP namespaces not in config become profile-coverable servers.
+18. **Strict mode references credentials.** Never copy literal provider
+    secrets into the runtime config (see invariant 10). Credentials come from
+    the native auth store, environment variables or `{env:...}` references.
 
 ## Adding a feature
 
@@ -308,8 +341,10 @@ screenshot if layout changed.
   containing directory name, not the relative path.
 - **Symlinks are followed** in skill roots, matching OpenCode. Canonicalise
   roots before deduping or `~/.claude` gets scanned twice.
-- **`OPENCODE_CONFIG_DIR` hides the global plugins and skills.** Runtime configs
-  re-add `skills` explicitly; plugins are a known limitation (see roadmap).
+- **`OPENCODE_CONFIG_DIR` hides the global plugins and skills.** Strict runtime
+  configs now preserve `plugins`, `policies`, global `permissions` and explicit
+  `skills`/`instructions` sources (invariant 10); literal provider credentials
+  are stripped.
 - **Policies vs permissions.** Global `policies` are authority-ordered and
   cannot be lifted by a session. Profiles use permissions so they can toggle.
 - **egui/eframe is pinned to 0.31.** API names such as `from_id_salt` and

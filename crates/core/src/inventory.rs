@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,9 +8,31 @@ use std::path::{Path, PathBuf};
 pub const BASE_TOKENS: usize = 2500;
 /// Fallback estimate for one enabled MCP server's instruction block.
 pub const DEFAULT_MCP_TOKENS: usize = 120;
+/// Name of the legacy self-managed MCP server (the 22-tool management surface).
+/// It is deprecated in favour of the plugin and must not be selected by presets.
+pub const LEGACY_SELF_MCP: &str = "ocstudio";
 
 pub fn approx_tokens(text: &str) -> usize {
     text.chars().count().div_ceil(4)
+}
+
+/// Native hard-boundary statement (policies are not permissions and cannot be
+/// lifted by a profile).
+#[derive(Debug, Clone, Serialize)]
+pub struct Policy {
+    pub action: String,
+    pub resource: String,
+    pub effect: String,
+}
+
+/// One model-visible tool reported by the live ocstudio plugin RPC.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NativeTool {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -24,8 +46,17 @@ pub struct Skill {
     pub autoinvoke: bool,
     /// The global config currently denies this skill via a permission rule.
     pub globally_denied: bool,
+    /// A native policy hard-denies this skill (`skill.use`).
+    pub policy_denied: bool,
     /// How many earlier definitions of the same ID this one shadowed.
     pub shadowed: usize,
+}
+
+impl Skill {
+    /// Whether the model's available-skills list advertises this skill.
+    pub fn advertised(&self) -> bool {
+        self.autoinvoke && !self.description.trim().is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -35,6 +66,8 @@ pub struct Server {
     pub target: String,
     pub disabled: bool,
     pub legacy: bool,
+    /// A native policy hard-denies this server (`mcp.use`).
+    pub policy_denied: bool,
     /// "config" for OpenCode configuration, "managed" for the studio library.
     pub source: String,
     pub tokens: usize,
@@ -48,6 +81,10 @@ pub struct Server {
 pub struct Inventory {
     pub skills: Vec<Skill>,
     pub servers: Vec<Server>,
+    pub policies: Vec<Policy>,
+    /// Effective tool snapshot from the plugin RPC, when requested. Empty for
+    /// the pure offline scan.
+    pub native_tools: Vec<NativeTool>,
     pub instruction_files: Vec<PathBuf>,
     pub instruction_tokens: usize,
     pub roots: Vec<PathBuf>,
@@ -164,6 +201,7 @@ fn parse_skill(path: &Path, id: &str, source: &str) -> Skill {
         tokens,
         autoinvoke,
         globally_denied: false,
+        policy_denied: false,
         shadowed: 0,
     }
 }
@@ -307,6 +345,68 @@ pub(crate) fn parse_config(path: &Path) -> Option<serde_json::Value> {
     json5::from_str::<serde_json::Value>(&text).ok()
 }
 
+/// `skills` config entries from one document: array form or `{paths, urls}`.
+fn config_skill_sources(value: &serde_json::Value) -> Vec<String> {
+    let Some(skills) = value.get("skills") else {
+        return Vec::new();
+    };
+    let items: Vec<&serde_json::Value> = match skills {
+        serde_json::Value::Array(items) => items.iter().collect(),
+        serde_json::Value::Object(obj) => obj
+            .get("paths")
+            .and_then(|v| v.as_array())
+            .map(|items| items.iter().collect())
+            .unwrap_or_default(),
+        _ => return Vec::new(),
+    };
+    items
+        .into_iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect()
+}
+
+fn collect_policies(value: &serde_json::Value, out: &mut Vec<Policy>) {
+    let push = |items: &[serde_json::Value], out: &mut Vec<Policy>| {
+        for item in items {
+            let action = item.get("action").and_then(|v| v.as_str()).unwrap_or("");
+            let resource = item
+                .get("resource")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let effect = item.get("effect").and_then(|v| v.as_str()).unwrap_or("");
+            if !action.is_empty() {
+                out.push(Policy {
+                    action: action.to_string(),
+                    resource: resource.to_string(),
+                    effect: effect.to_string(),
+                });
+            }
+        }
+    };
+    if let Some(items) = value.get("policies").and_then(|v| v.as_array()) {
+        push(items, out);
+    }
+    if let Some(items) = value
+        .get("experimental")
+        .and_then(|v| v.get("policies"))
+        .and_then(|v| v.as_array())
+    {
+        push(items, out);
+    }
+}
+
+/// Policies are binary and last-match-wins; a matching deny removes the
+/// resource regardless of what permissions say.
+fn policy_allows(policies: &[Policy], action: &str, resource: &str) -> bool {
+    let mut denied = false;
+    for policy in policies {
+        if policy.action == action && glob_match(&policy.resource, resource) {
+            denied = policy.effect == "deny";
+        }
+    }
+    !denied
+}
+
 fn collect_servers(value: &serde_json::Value, servers: &mut BTreeMap<String, Server>) {
     let Some(mcp) = value.get("mcp").and_then(|m| m.as_object()) else {
         return;
@@ -372,6 +472,7 @@ fn server_from_value(
         target,
         disabled,
         legacy,
+        policy_denied: false,
         source: source.to_string(),
         tokens: DEFAULT_MCP_TOKENS,
         measured: false,
@@ -398,19 +499,66 @@ fn instruction_files(cwd: &Path) -> Vec<PathBuf> {
 
 pub fn scan(cwd: &Path) -> Inventory {
     let mut warnings = Vec::new();
+    let paths = config_paths(cwd);
+    let global_dir = opencode_config_dir();
+    let mut roots = skill_roots(cwd);
+
+    // Explicit `skills` sources from every config document. Relative paths
+    // resolve from the active working directory (V2 semantics), not the config
+    // file. URLs are catalogs and are not scanned locally.
+    for path in &paths {
+        let Some(value) = parse_config(path) else {
+            continue;
+        };
+        for raw in config_skill_sources(&value) {
+            if raw.starts_with("http://") || raw.starts_with("https://") {
+                warnings.push(format!("skill catalog URL not scanned locally: {raw}"));
+                continue;
+            }
+            let expanded = crate::profile::expand_tilde(raw.trim());
+            let dir = if expanded.is_absolute() {
+                expanded
+            } else {
+                cwd.join(expanded)
+            };
+            if dir.is_dir() {
+                if !roots.iter().any(|(_, root)| root == &dir) {
+                    roots.push(("config".into(), dir));
+                }
+            } else if !raw.trim().is_empty() {
+                warnings.push(format!(
+                    "configured skills path is missing: {}",
+                    dir.display()
+                ));
+            }
+        }
+    }
+
     let mut skills: BTreeMap<String, Skill> = BTreeMap::new();
-    let roots = skill_roots(cwd);
     for (label, root) in &roots {
         walk_root(root, 0, label, &mut skills, &mut warnings);
     }
 
-    let paths = config_paths(cwd);
     let mut servers: BTreeMap<String, Server> = BTreeMap::new();
     for p in &paths {
         if let Some(v) = parse_config(p) {
             collect_servers(&v, &mut servers);
         } else if p.is_file() {
             warnings.push(format!("could not parse config {}", p.display()));
+        }
+    }
+
+    // Policies: project statements first, global statements last (global and
+    // Console-managed policies override project configuration).
+    let mut policy_order: Vec<&PathBuf> = paths
+        .iter()
+        .filter(|p| !p.starts_with(&global_dir))
+        .collect();
+    policy_order.extend(paths.iter().filter(|p| p.starts_with(&global_dir)));
+    let mut policies = Vec::new();
+    for p in policy_order {
+        if let Some(v) = parse_config(p) {
+            collect_policies(&v, &mut policies);
         }
     }
 
@@ -434,10 +582,12 @@ pub fn scan(cwd: &Path) -> Inventory {
     let mut skills: Vec<Skill> = skills.into_values().collect();
     for s in &mut skills {
         s.globally_denied = !globally_allowed(&s.id, &rules);
+        s.policy_denied = !policy_allows(&policies, "skill.use", &s.id);
     }
 
     let cache = crate::measure::load();
     for s in servers.values_mut() {
+        s.policy_denied = !policy_allows(&policies, "mcp.use", &s.name);
         if let Some(m) = cache.servers.get(&s.name) {
             if m.error.is_none() && m.tokens > 0 {
                 s.tokens = m.tokens;
@@ -449,12 +599,48 @@ pub fn scan(cwd: &Path) -> Inventory {
     Inventory {
         skills,
         servers: servers.into_values().collect(),
+        policies,
+        native_tools: Vec::new(),
         instruction_files: instructions,
         instruction_tokens,
         roots: roots.into_iter().map(|(_, p)| p).collect(),
         config_path: paths.last().cloned(),
         warnings,
     }
+}
+
+/// Merge an effective native tool snapshot (from the running plugin RPC) into
+/// the offline inventory. Unknown MCP namespaces become servers so profile
+/// rules can cover app/client-provided servers that never appear in config.
+/// The built-in `opencode` namespace is not an MCP server and is skipped.
+pub fn augment_with_native_tools(inv: &mut Inventory, tools: Vec<NativeTool>) {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for tool in &tools {
+        if let Some(namespace) = &tool.namespace {
+            if namespace.is_empty() || namespace == "opencode" {
+                continue;
+            }
+            *counts.entry(namespace.clone()).or_default() += 1;
+        }
+    }
+    for (name, count) in counts {
+        if inv.servers.iter().any(|server| server.name == name) {
+            continue;
+        }
+        inv.servers.push(Server {
+            name,
+            kind: "native".into(),
+            target: format!("{count} tool(s) advertised at runtime"),
+            disabled: false,
+            legacy: false,
+            policy_denied: false,
+            source: "native".into(),
+            tokens: DEFAULT_MCP_TOKENS,
+            measured: false,
+            config: serde_json::Value::Null,
+        });
+    }
+    inv.native_tools = tools;
 }
 
 #[cfg(test)]
@@ -471,5 +657,49 @@ mod tests {
     fn frontmatter_splits() {
         let text = "---\nname: X\ndescription: Y\n---\nbody";
         assert_eq!(frontmatter(text), Some("name: X\ndescription: Y"));
+    }
+
+    #[test]
+    fn native_tools_augment_unknown_namespaces_only() {
+        let mut inv = Inventory {
+            skills: vec![],
+            servers: vec![],
+            policies: vec![],
+            native_tools: vec![],
+            instruction_files: vec![],
+            instruction_tokens: 0,
+            roots: vec![],
+            config_path: None,
+            warnings: vec![],
+        };
+        let tools = vec![
+            NativeTool {
+                id: "opencode_console_list".into(),
+                name: "list".into(),
+                namespace: Some("opencode_console".into()),
+            },
+            NativeTool {
+                id: "opencode_console_run".into(),
+                name: "run".into(),
+                namespace: Some("opencode_console".into()),
+            },
+            NativeTool {
+                id: "opencode_list_mcp_resources".into(),
+                name: "list_mcp_resources".into(),
+                namespace: Some("opencode".into()),
+            },
+            NativeTool {
+                id: "read".into(),
+                name: "read".into(),
+                namespace: None,
+            },
+        ];
+        augment_with_native_tools(&mut inv, tools);
+        assert!(inv
+            .servers
+            .iter()
+            .any(|s| s.name == "opencode_console" && s.source == "native"));
+        assert!(!inv.servers.iter().any(|s| s.name == "opencode"));
+        assert_eq!(inv.native_tools.len(), 4);
     }
 }

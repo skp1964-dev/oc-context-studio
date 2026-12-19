@@ -1,0 +1,215 @@
+// @ts-check
+// OC Context Studio — OpenCode server part.
+//
+// Management lives in user-invoked surfaces: server commands, the typed RPC
+// contract and the Desktop GUI part. No mutating tool is ever registered with
+// the model. Read-only agent tools (`ocstudio_*`) are opt-in through the
+// plugin options: { "agentTools": true }.
+//
+// Binary discovery order: plugin `options.ocsBin`, `OCSTUDIO_CLI_BIN`, the
+// legacy `OCSTUDIO_BIN`, then `ocstudio-cli` on PATH.
+
+import { execFile } from "node:child_process";
+import { Ocstudio } from "./rpc.js";
+
+const TIMEOUT_MS = 120_000;
+
+/** @param {any} ctx */
+function ocsBin(ctx) {
+  return (
+    ctx?.options?.ocsBin ||
+    process.env.OCSTUDIO_CLI_BIN ||
+    process.env.OCSTUDIO_BIN ||
+    "ocstudio-cli"
+  );
+}
+
+/**
+ * Run `ocstudio-cli <args...>` asynchronously and resolve its trimmed stdout.
+ * The plugin never blocks the server event loop.
+ * @param {any} ctx
+ * @param {string[]} args
+ * @returns {Promise<string>}
+ */
+function runOcs(ctx, args) {
+  const bin = ocsBin(ctx);
+  const directory = ctx?.location?.directory;
+  return new Promise((resolve, reject) => {
+    execFile(
+      bin,
+      args,
+      {
+        encoding: "utf8",
+        maxBuffer: 64 * 1024 * 1024,
+        timeout: TIMEOUT_MS,
+        ...(typeof directory === "string" && directory ? { cwd: directory } : {}),
+      },
+      (error, stdout, stderr) => {
+        if (error) {
+          const detail = String(stderr || "").trim() || error.message;
+          reject(new Error(`ocstudio-cli ${args.join(" ")} failed: ${detail}`));
+          return;
+        }
+        resolve(String(stdout).trim());
+      },
+    );
+  });
+}
+
+/** @param {unknown} error */
+function describe(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+// Read-only agent tools, registered only when options.agentTools === true.
+const READ_ONLY_TOOLS = [
+  {
+    name: "ocstudio_scan",
+    description: "Scan skills, MCP servers and instruction files with token estimates (JSON).",
+    input: { type: "object", properties: {}, additionalProperties: false },
+    args: () => ["scan", "--json"],
+  },
+  {
+    name: "ocstudio_doctor",
+    description: "Report context-waste problems in the current project.",
+    input: {
+      type: "object",
+      properties: { profile: { type: "string" } },
+      additionalProperties: false,
+    },
+    args: (/** @type {any} */ input) =>
+      input.profile ? ["doctor", String(input.profile)] : ["doctor"],
+  },
+  {
+    name: "ocstudio_profile_list",
+    description: "List OC Context Studio profiles.",
+    input: { type: "object", properties: {}, additionalProperties: false },
+    args: () => ["profile", "list"],
+  },
+  {
+    name: "ocstudio_profile_show",
+    description: "Show one OC Context Studio profile.",
+    input: {
+      type: "object",
+      properties: { name: { type: "string" } },
+      required: ["name"],
+      additionalProperties: false,
+    },
+    args: (/** @type {any} */ input) => ["profile", "show", String(input.name)],
+  },
+  {
+    name: "ocstudio_budget",
+    description: "Show a profile's context budget as JSON.",
+    input: {
+      type: "object",
+      properties: { name: { type: "string" } },
+      required: ["name"],
+      additionalProperties: false,
+    },
+    args: (/** @type {any} */ input) => ["budget", String(input.name), "--json"],
+  },
+  {
+    name: "ocstudio_skill_list",
+    description: "List managed skills.",
+    input: { type: "object", properties: {}, additionalProperties: false },
+    args: () => ["skill", "list"],
+  },
+  {
+    name: "ocstudio_mcp_list",
+    description: "List managed MCP servers.",
+    input: { type: "object", properties: {}, additionalProperties: false },
+    args: () => ["mcp", "list"],
+  },
+  {
+    name: "ocstudio_models_list",
+    description: "List detected provider/model strings as JSON.",
+    input: { type: "object", properties: {}, additionalProperties: false },
+    args: () => ["models", "--json"],
+  },
+];
+
+export default {
+  id: "ocstudio",
+
+  /** @param {any} ctx */
+  async setup(ctx) {
+    /** @type {Record<string, (input: any) => Promise<string>>} */
+    const handlers = {
+      listProfiles: () => runOcs(ctx, ["profile", "list", "--json"]),
+      showProfile: (input) => runOcs(ctx, ["profile", "show", String(input.name)]),
+      budget: (input) => runOcs(ctx, ["budget", String(input.name)]),
+      doctor: () => runOcs(ctx, ["doctor"]),
+      applyProfile: (input) => runOcs(ctx, ["apply", String(input.name)]),
+      revertProfile: (input) => runOcs(ctx, ["revert", String(input.name)]),
+      status: () => runOcs(ctx, ["plugin", "status"]),
+      tools: async () => {
+        const tools = await ctx.tool.list();
+        return JSON.stringify(
+          tools.map((tool) => ({
+            id: tool.id,
+            name: tool.name,
+            namespace: tool.options?.namespace ?? null,
+          })),
+        );
+      },
+    };
+
+    // Typed RPC: the contract the GUI part and other clients call.
+    await ctx.rpc.register(
+      Ocstudio,
+      Object.fromEntries(
+        Object.entries(handlers).map(([name, run]) => [
+          name,
+          async (/** @type {any} */ input, /** @type {any} */ context) => {
+            try {
+              return { text: await run(input) };
+            } catch (error) {
+              return context.error("failed", "ocstudio-cli failed", { message: describe(error) });
+            }
+          },
+        ]),
+      ),
+    );
+
+    // Slash command in the composer. The output is delivered as a prompt so the
+    // current session can see it; nothing is mutated.
+    if (ctx.command?.transform) {
+      await ctx.command.transform((/** @type {any} */ editor) => {
+        editor.add({
+          name: "ocstudio",
+          description: "Show OC Context Studio profiles and context budget",
+          execute: async (/** @type {any} */ { sessionID, prompt, delivery }) => {
+            let text;
+            try {
+              text = await runOcs(ctx, ["profile", "list"]);
+            } catch (error) {
+              text = describe(error);
+            }
+            await ctx.session.prompt({
+              ...prompt,
+              sessionID,
+              text: `OC Context Studio profiles:\n\n${text}`,
+              delivery,
+            });
+          },
+        });
+      });
+    }
+
+    // Agent tools are opt-in and read-only. No mutating tool is registered.
+    if (ctx.options?.agentTools === true && ctx.tool?.transform) {
+      await ctx.tool.transform((/** @type {any} */ editor) => {
+        for (const tool of READ_ONLY_TOOLS) {
+          editor.add({
+            name: tool.name,
+            description: tool.description,
+            input: tool.input,
+            execute: async (/** @type {any} */ input) => ({
+              content: await runOcs(ctx, tool.args(input ?? {})),
+            }),
+          });
+        }
+      });
+    }
+  },
+};

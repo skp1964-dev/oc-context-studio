@@ -78,7 +78,7 @@ fn request() -> Value {
         "id": 1,
         "method": "initialize",
         "params": {
-            "protocolVersion": "2025-11-25",
+            "protocolVersion": "2026-07-28",
             "capabilities": {},
             "clientInfo": { "name": "ocstudio", "version": env!("CARGO_PKG_VERSION") }
         }

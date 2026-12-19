@@ -100,6 +100,8 @@ pub struct ProfileEdits {
     pub model: Option<String>,
     pub window: Option<usize>,
     pub description: Option<String>,
+    /// Replace the subagent allowlist. `Some([])` denies every subagent.
+    pub subagents: Option<Vec<String>>,
 }
 
 /// Apply `edits` to `p`. Returns warning messages for ids that are not
@@ -137,6 +139,9 @@ pub fn apply_profile_edits(p: &mut Profile, edits: &ProfileEdits, inv: &Inventor
     }
     if let Some(d) = &edits.description {
         p.description = d.clone();
+    }
+    if let Some(subagents) = &edits.subagents {
+        p.subagents = Some(subagents.clone());
     }
     warnings
 }
@@ -475,12 +480,13 @@ mod tests {
         Skill {
             id: id.into(),
             name: id.into(),
-            description: String::new(),
+            description: "test skill".into(),
             path: PathBuf::from("/tmp/skill"),
             source: source.into(),
             tokens: 10,
             autoinvoke: true,
             globally_denied: false,
+            policy_denied: false,
             shadowed: 0,
         }
     }
@@ -492,6 +498,7 @@ mod tests {
             target: "https://example.invalid".into(),
             disabled,
             legacy: false,
+            policy_denied: false,
             source: "config".into(),
             tokens: 0,
             measured: false,
@@ -503,6 +510,8 @@ mod tests {
         Inventory {
             skills,
             servers,
+            policies: Vec::new(),
+            native_tools: Vec::new(),
             instruction_files: Vec::new(),
             instruction_tokens: 0,
             roots: Vec::new(),
@@ -619,6 +628,7 @@ mod tests {
             model: Some("acme/x".into()),
             window: Some(64_000),
             description: Some("d".into()),
+            subagents: None,
         };
         let warnings = apply_profile_edits(&mut p, &edits, &i);
         assert_eq!(

@@ -1,4 +1,4 @@
-use crate::inventory::{approx_tokens, studio_root, Inventory, Server, Skill};
+use crate::inventory::{approx_tokens, studio_root, Inventory, Server, Skill, LEGACY_SELF_MCP};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -43,6 +43,11 @@ pub struct Profile {
     /// Servers that must not even connect when this profile is launched.
     #[serde(default)]
     pub hard_off: Vec<String>,
+    /// Subagents this profile may launch. `None` keeps the pre-policy legacy
+    /// behavior (no subagent rules); `Some([])` denies every subagent and
+    /// `Some(ids)` allows only those IDs. New profiles deny by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagents: Option<Vec<String>>,
     #[serde(default)]
     pub extra_instructions: Vec<String>,
     /// Working directory used when this profile is launched. `None` means the
@@ -61,6 +66,7 @@ impl Profile {
             skills: Vec::new(),
             servers: Vec::new(),
             hard_off: Vec::new(),
+            subagents: Some(Vec::new()),
             extra_instructions: Vec::new(),
             launch_cwd: None,
         }
@@ -74,15 +80,20 @@ impl Profile {
             .skills
             .iter()
             .filter(|s| {
-                (s.source == "opencode" || s.source == "project" || s.source == "managed")
+                (s.source == "opencode"
+                    || s.source == "project"
+                    || s.source == "managed"
+                    || s.source == "config")
                     && !s.globally_denied
+                    && !s.policy_denied
+                    && s.advertised()
             })
             .map(|s| s.id.clone())
             .collect();
         let servers = inv
             .servers
             .iter()
-            .filter(|s| !s.disabled)
+            .filter(|s| !s.disabled && !s.policy_denied && s.name != LEGACY_SELF_MCP)
             .map(|s| s.name.clone())
             .collect();
         Self {
@@ -97,7 +108,12 @@ impl Profile {
         let skills = inv
             .skills
             .iter()
-            .filter(|s| want.contains(&s.id.as_str()) && !s.globally_denied)
+            .filter(|s| {
+                want.contains(&s.id.as_str())
+                    && !s.globally_denied
+                    && !s.policy_denied
+                    && s.advertised()
+            })
             .map(|s| s.id.clone())
             .collect();
         Self {
@@ -124,8 +140,19 @@ impl Profile {
     }
 
     pub fn budget(&self, inv: &Inventory) -> Budget {
-        let skills: usize = self.selected_skills(inv).iter().map(|s| s.tokens).sum();
-        let mcp: usize = self.selected_servers(inv).iter().map(|s| s.tokens).sum();
+        // Only advertised, policy-allowed skills contribute to the fixed prompt.
+        let skills: usize = self
+            .selected_skills(inv)
+            .iter()
+            .filter(|s| s.advertised() && !s.policy_denied)
+            .map(|s| s.tokens)
+            .sum();
+        let mcp: usize = self
+            .selected_servers(inv)
+            .iter()
+            .filter(|s| !s.policy_denied)
+            .map(|s| s.tokens)
+            .sum();
         let mut instructions = inv.instruction_tokens;
         for p in &self.extra_instructions {
             if let Ok(t) = fs::read_to_string(expand_tilde(p)) {
@@ -160,6 +187,10 @@ impl Profile {
     pub fn overlay_rules(&self, known_servers: &[String]) -> Vec<Rule> {
         let mut rules = vec![Rule::new("skill", "*", "deny")];
         rules.extend(self.skills.iter().map(|id| Rule::new("skill", id, "allow")));
+        if let Some(allowed) = &self.subagents {
+            rules.push(Rule::new("subagent", "*", "deny"));
+            rules.extend(allowed.iter().map(|id| Rule::new("subagent", id, "allow")));
+        }
         for server in known_servers {
             if self.servers.contains(server) && !self.hard_off.contains(server) {
                 continue;
@@ -340,6 +371,7 @@ mod tests {
                     target: "cmd".into(),
                     disabled: false,
                     legacy: false,
+                    policy_denied: false,
                     source: "config".into(),
                     tokens: 100,
                     measured: false,
@@ -351,12 +383,15 @@ mod tests {
                     target: "cmd".into(),
                     disabled: false,
                     legacy: false,
+                    policy_denied: false,
                     source: "config".into(),
                     tokens: 100,
                     measured: false,
                     config: serde_json::json!({}),
                 },
             ],
+            policies: vec![],
+            native_tools: vec![],
             instruction_files: vec![],
             instruction_tokens: 0,
             roots: vec![],
@@ -381,5 +416,91 @@ mod tests {
         // Last rule should be allow for selected server context7_*
         assert_eq!(r.last().unwrap().action, "context7_*");
         assert_eq!(r.last().unwrap().effect, "allow");
+    }
+
+    fn skill(
+        id: &str,
+        description: &str,
+        autoinvoke: bool,
+        policy_denied: bool,
+        tokens: usize,
+    ) -> crate::inventory::Skill {
+        crate::inventory::Skill {
+            id: id.into(),
+            name: id.into(),
+            description: description.into(),
+            path: PathBuf::from("/tmp/skill"),
+            source: "opencode".into(),
+            tokens,
+            autoinvoke,
+            globally_denied: false,
+            policy_denied,
+            shadowed: 0,
+        }
+    }
+
+    fn empty_inventory(skills: Vec<crate::inventory::Skill>) -> Inventory {
+        Inventory {
+            skills,
+            servers: vec![],
+            policies: vec![],
+            native_tools: vec![],
+            instruction_files: vec![],
+            instruction_tokens: 0,
+            roots: vec![],
+            config_path: None,
+            warnings: vec![],
+        }
+    }
+
+    #[test]
+    fn subagent_rules_deny_by_default_and_allowlist() {
+        let mut p = Profile::new("x");
+        let rules = p.overlay_rules(&[]);
+        assert!(rules
+            .iter()
+            .any(|r| r.action == "subagent" && r.resource == "*" && r.effect == "deny"));
+
+        p.subagents = Some(vec!["explore".into()]);
+        let rules = p.overlay_rules(&[]);
+        let subagents: Vec<_> = rules.iter().filter(|r| r.action == "subagent").collect();
+        assert_eq!(subagents.len(), 2);
+        assert_eq!(subagents[0].resource, "*");
+        assert_eq!(subagents[0].effect, "deny");
+        assert_eq!(subagents[1].resource, "explore");
+        assert_eq!(subagents[1].effect, "allow");
+
+        let mut legacy = Profile::new("legacy");
+        legacy.subagents = None;
+        assert!(!legacy
+            .overlay_rules(&[])
+            .iter()
+            .any(|r| r.action == "subagent"));
+    }
+
+    #[test]
+    fn budget_counts_only_advertised_policy_allowed_skills() {
+        let skills = vec![
+            skill("a", "advertised", true, false, 40),
+            skill("hidden", "hidden", false, false, 50),
+            skill("blocked", "blocked", true, true, 60),
+        ];
+        let inv = empty_inventory(skills);
+        let mut p = Profile::new("x");
+        p.skills = vec!["a".into(), "hidden".into(), "blocked".into()];
+        let budget = p.budget(&inv);
+        assert_eq!(budget.skills, 40);
+    }
+
+    #[test]
+    fn full_preset_skips_hidden_and_policy_blocked_skills() {
+        let skills = vec![
+            skill("a", "advertised", true, false, 40),
+            skill("hidden", "hidden", false, false, 50),
+            skill("blocked", "blocked", true, true, 60),
+        ];
+        let inv = empty_inventory(skills);
+        let p = Profile::full(&inv);
+        assert_eq!(p.skills, vec!["a".to_string()]);
     }
 }

@@ -7,14 +7,14 @@ Profile manager for OpenCode's **context budget**: choose which skills and MCP
 servers a session may see, see what that costs in tokens, and switch without
 rewriting your global config by hand.
 
-Built after measuring a real setup where **299 advertised skills (~28.5k tokens)**
-plus 38 MCP servers meant a 32k-context model could not start a turn at all.
-After the first cleanup pass on this machine: **250 advertised skills (~22.3k tokens),
-46 denied in config, 28 of 37 MCP servers disabled**.
+Built after measuring a real setup where a large advertised skill catalog and many
+MCP servers meant a 32k-context model could not start a turn at all. Run
+`ocstudio-cli scan` for current numbers; static counts age quickly.
 
 ```
 ocstudio-cli        CLI: scan, doctor, profile, budget, apply, launch, mcp serve
 ocstudio   GUI: profile editor, inventory, budget meter, project/session launcher
+ocstudio-plugin     one OpenCode plugin package: server + RPC + Desktop GUI
 ```
 
 ## What it does
@@ -32,9 +32,12 @@ ocstudio   GUI: profile editor, inventory, budget meter, project/session launche
   local path, an HTTPS URL, a GitHub repository or an OpenCode HTTP catalog, or
   scaffold a new `SKILL.md` from the CLI, into a managed library; enable items
   per profile and export managed servers to the global config on demand.
-- **Expose capabilities to agents** with `ocstudio-cli mcp serve`: an MCP stdio
-  server discovers tools for inventory, profiles, skills, MCP servers, budgets
-  and model tests; `--read-only` limits it to inspection.
+- **Plugin package** (`plugins/ocstudio`): one native `plugins` entry provides
+  composer commands, a typed RPC contract and a Desktop GUI panel (contract
+  1.22). Agent tools are opt-in and read-only; no mutating tool is registered.
+- **Compatibility MCP server**: `ocstudio-cli mcp serve` exposes read-only
+  inspection tools by default; `--allow-mutations` restores the legacy
+  management tool set. It is no longer needed for normal use.
 - **Profiles** are plain JSON: a set of skill IDs, a set of MCP servers, a model
   and a context window. Everything not listed is denied.
 - **Session-aware launcher** browses OpenCode projects and sessions through the
@@ -205,7 +208,7 @@ Broad denies first, allows last (last match wins). The plan separates:
 - [`docs/DESIGN.md`](docs/DESIGN.md) — architecture, OpenCode mechanics, failure modes.
 - [`docs/USERGUIDE+TUTORIAL.md`](docs/USERGUIDE+TUTORIAL.md) — install, tutorials, CLI reference.
 - [`docs/AGENT_API.md`](docs/AGENT_API.md) — MCP server tool catalog and HTTP/REST analysis.
-- [`docs/PLUGINS.md`](docs/PLUGINS.md) — plugin surfaces (OpenCode + Desktop) and the `ocstudio-cli plugin` CLI.
+- [`docs/PLUGINS.md`](docs/PLUGINS.md) — one plugin package (server/RPC/GUI), native plugin management and compatibility shims.
 - [`docs/PACKAGING.md`](docs/PACKAGING.md) — Debian package, CI and releases.
 - [`AGENTS.md`](AGENTS.md) — build/test notes and invariants for coding agents.
 
@@ -222,12 +225,13 @@ make uninstall-autostart
 
 ## Roadmap
 
-- Adopt skills into a library and trim descriptions (biggest remaining lever:
-  40+ descriptions exceed 600 chars).
-- Per-project overlay (`~/.config/opencode/project/<id>/`) so a profile follows
-  a repository without dirtying it.
+- Design revision (2026-12-19): the P0 plugin consolidation is implemented. See
+  `docs/design-revision/P0-DECISIONS.md` for the remaining P0 items and
+  `COMPATIBILITY.md` for the stable/dev probe plan.
+- Managed library as a catalog/projection into native skill roots and MCP
+  config (owner-confirmed direction).
 - Model-aware guard: refuse to launch when the fixed prompt exceeds the model
   window, and suggest the lean preset.
-- Optional `inherit_plugins` for profile launches.
+- Native-measured context comparison (model metadata, tool snapshot, usage).
 - Optional localhost Streamable HTTP MCP transport for agents that cannot use
   stdio; a REST facade remains a separate non-MCP integration.

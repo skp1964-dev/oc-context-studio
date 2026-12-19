@@ -1,0 +1,172 @@
+# OpenCode compatibility matrix (oc-context-studio)
+
+> Dated snapshot: **2026-12-19**. Static counts and version facts below are
+> evidence for design decisions, not specifications. Re-verify before acting
+> (see `AGENTS.md` handover). Sources: local binary/CLI probes on this machine,
+> `~/.config/opencode/opencode.jsonc`, and the official V2 plugin docs at
+> `opencode.ai/docs/build/plugins/*` (anomalyco/opencode).
+
+## 1. Target channels (owner-confirmed 2026-12-19)
+
+Both, with contract tests for each:
+
+| Channel | Version | Distribution | Installed here? |
+| --- | --- | --- | --- |
+| Stable V2 | **v2.6.4** (published 2026-12-18) | GitHub releases `anomalyco/opencode` (`v2.6.x` tags) | **Probed from a temp download** (2026-12-20); not installed system-wide |
+| Dev | **0.0.0-dev-1500** | `opencode-dev` deb + dev CLI | Yes |
+
+Note: npm `opencode-ai` `latest` is **1.19.6** — the V1 line. V2 stable is not
+published as npm `latest`; do not assume `npm i opencode-ai` yields V2.
+
+## 2. Installed surfaces on this machine (2026-12-19)
+
+| Surface | Path | Reports |
+| --- | --- | --- |
+| Dev CLI | `/usr/share/opencode-dev/opencode-cli` (deb `opencode-dev 0.0.0~dev.1500`) | `opencode v0.0.0-dev-1500` |
+| "Stable-channel" CLI | `~/.opencode/bin/opencode` (symlinked `~/.local/bin/opencode`) | `opencode v0.0.0-dev-1500` — updated 2026-12-19 20:28; the stable install location currently tracks dev |
+| Desktop (Rust) | `/usr/bin/opencode-dev` | `opencode-rune 0.0.0-dev-1500 (dev)` |
+| ocstudio | `~/.local/bin/ocs`, `/usr/bin/ocs` (legacy state file) | this repo |
+
+Probing rule (safety incident history): run OpenCode binaries with
+`env -u APPIMAGE -u APPDIR -u ARGV0 -u OWD` and XDG redirects to temp dirs;
+never from a DSH shell with `APPIMAGE` set.
+
+## 3. Native management surfaces (dev-1500 CLI, probed)
+
+- `opencode plugin` — `list` (`--builtin` includes built-in server plugins),
+  `add <package>` ("npm registry or Git package specifier", writes global
+  configuration), `check`, `update`, `remove`. `list` requires a reachable
+  server (resolves server connection).
+- `opencode mcp` — `list`, `add`, `auth`, `logout`. MCP definitions/auth are
+  owned by native config + these commands; ocstudio must not grow a second
+  MCP manager.
+- Other relevant commands: `serve`, `run`, `session`, `api`, `models`,
+  `stats`, `upgrade`/`update`, `uninstall`, `acp`, `debug`, `auth`, `reload`,
+  `machine`, `pair`.
+
+## 4. Plugin package format (official V2, docs + binary evidence)
+
+One package, any combination of parts; every part's SDK comes from the single
+`@opencode/plugin` dependency:
+
+| Part | Export | Role |
+| --- | --- | --- |
+| Server | `.` or `./server` | tools, hooks, integrations, commands, agents; `Plugin.define({ id, setup(ctx) })`; `ctx` ≈ server client + transforms/registrations/options/storage; `ctx.app.version` for feature detection; `ctx.options` from config object form |
+| TUI | `./tui` | terminal UI part (declares its own id) |
+| GUI | `./gui-experimental` | `plugin.toml` manifest + `.js/.jsx/.ts/.tsx` source; **OpenCode Desktop** loads it |
+| RPC | `./rpc` | typed contract shared by server part, GUI/TUI parts and clients |
+
+Load paths:
+
+- `.opencode/plugins/` loads automatically (local example directory).
+- `plugins` array in global/project `opencode.json(c)`: npm specifier,
+  `name@version`, local/absolute/`file://` path, or `{ package, options }`.
+- Desktop additionally scans `~/.config/opencode/plugins`, `<data>/plugins`.
+- **One entry loads every part.** Desktop loads GUI parts of plugins in the
+  global or active local project config, asking for confirmation first.
+- Local directory without `exports` falls back to file-name conventions:
+  `server` (else `index`), `tui`, `rpc`, and root `plugin.toml` for GUI.
+
+GUI-part facts (docs + `/usr/bin/opencode-dev` strings):
+
+- Current GUI API target is **contract 1.22**; the API is marked experimental
+  and may change between releases. The dev-1500 desktop binary contains
+  contract strings for 1.0–1.22, so older manifests remain parseable.
+- **Legacy Electron `.cjs` bundles built with `@opencode/plugin/gui` are no
+  longer loaded** by the Rust desktop (logged warning, ignored). The old
+  `plugins/desktop` Psychoscript copy (contract 1.14) is gone; the GUI part is
+  now a `./gui-experimental` folder inside the package.
+- Package installers validate the GUI part: binary string
+  `pkg-conflict-plugin.toml is missing in ./gui-experimental directory`.
+- `plugin.toml` is generated from `crates/opencode-plugin-spec/contract.json`
+  upstream; observed manifest fields include `id version entry app os
+  capabilities authors license store settings_search`. Privileged capabilities
+  are default-deny and must be declared (`capabilities = [...]`).
+- Desktop loads the folder directly (type stripping, JSX lowering); nothing to
+  compile.
+
+Server-part shape used by `plugins/ocstudio/src/server.js` (default export
+`{ id, setup(ctx) }`) matches the V2 single-file convention and the user's
+other auto-loaded plugins in `~/.config/opencode/plugins/` (`graphify.js`,
+`herdr-agent-state.js`, `tokeneconomizer.ts`).
+
+### Verified against dev-1500 (2026-12-20)
+
+- A package directory in the `plugins` array with `exports` `./server`, `./rpc`
+  and `./gui-experimental` loads; `/api/plugin` reports
+  `features: { server: true, rpc: true, gui: true }`.
+- The server part imports `@opencode/plugin/rpc` and registers RPC methods;
+  `POST /api/rpc/ocstudio/<method>` with `{"input":{}}` returns
+  `{"output":{"text":"..."}}`.
+- `ctx.tool.list()` at call time (not during `setup`) includes MCP tools with
+  `options.namespace` set to the server name — verified with a local MCP
+  server. This is the native tool snapshot used by `scan --native`.
+- The GUI manifest `./gui-experimental` → `gui/plugin.toml` is validated by the
+  server's plugin loader. Actual on-screen loading still needs the desktop app
+  and its approval step.
+- `@opencode/plugin` on npm: `latest = 2.6.4`, `dev = 0.0.0-dev-1503` at probe
+  time. `@opencode/ui` is supplied by the host for local plugins.
+- `opencode debug paths` shows config and data roots are separate; strict
+  runtime isolates only the config dir, leaving the data-dir auth store
+  available.
+- Against **stable v2.6.4** (CLI from `opencode-linux-x64.tar.gz`, desktop from
+  `opencode-desktop-linux-amd64.deb` extracted to `/tmp`, not installed): the
+  CLI reports `opencode v2.6.4`, the desktop reports
+  `opencode-rune 2.6.4 (stable)` and contains contract `1.22` strings, the
+  `plugin` manager has the same subcommands, the package loads with
+  `features: server,rpc,gui`, and RPC `listProfiles` answers. The same is true
+  on dev-1500. `scripts/plugin-contract.sh <opencode-bin> [expected-version]`
+  documents and automates this probe.
+
+## 5. Local OpenCode state (snapshot 2026-12-19)
+
+- `~/.config/opencode/opencode.jsonc` top-level keys: `$schema`, `mcp`,
+  `model`, `permissions`, `plugins`, `providers`, `tool_output`.
+  `plugins: []` (empty). `mcp.servers`: 38 definitions, 34 disabled.
+  No `skills`/`policies`/`instructions` keys currently present.
+- App/client-provided MCP: `opencode_console` supplies **25 tools** and never
+  appears in `opencode.jsonc` (seen in Build session: 5 servers / 51 tools).
+- ocstudio plugin state (`~/.config/ocstudio/plugin-state.json`):
+  `registered: false` for both OpenCode and Rune; legacy `ocs_bin`
+  `/usr/bin/ocs`. The de-facto ocstudio surface today is the **22-tool MCP
+  server** (globally enabled) — the self-referential footprint the advisory
+  flags as P0.2.
+- Repo hygiene found while probing:
+  - The old separate Desktop plugin referenced a missing
+    `plugins/plugin.schema.json` and declared contract `1.14`; both were removed
+    with the consolidated package (the GUI manifest now targets 1.22 and points
+    at the package-local `@opencode/plugin` schema).
+  - `plugin-state.json` still records `/usr/bin/ocs` as `ocs_bin`.
+
+## 6. Compatibility matrix
+
+| Aspect | Stable v2.6.4 | Dev-1500 (installed) | ocstudio implication |
+| --- | --- | --- | --- |
+| `opencode plugin` manager | **Confirmed** (same list/add/check/update/remove) | Confirmed: list/add/check/update/remove | Native `plugin add` becomes the user-facing install path; `ocstudio-cli plugin` maintenance commands shrink to a thin wrapper/deprecation |
+| Plugin package parts (`.`/`./gui-experimental`/`./rpc`) | **Local package verified** with server/rpc/gui features; contract 1.22 target | **Local package verified** with server/rpc/gui features | One package serves both; npm publish later (owner decision) |
+| GUI part loading | Desktop binary 2.6.4 contains contract 1.22; local manifest accepted, features.gui=true | Confirmed; **legacy Electron `.cjs`/`@opencode/plugin/gui` rejected**; manifest validated, features.gui=true | Implemented as `./gui-experimental`; separate Desktop bridge retired |
+| `mcp.servers` + `disabled` | V2 documented shape | Confirmed shape in live config | Strict runtime already writes this shape; keep |
+| Legacy direct `mcp` block | Deprecated path | Still parsed (fallback) | Keep fixtures/normalisation until user config migrates |
+| MCP protocol | Advisory says native layer probes 2026-07-28 | **2026-07-28** (Code Mode/pooling supported) | ocstudio probes/serves 2026-07-28 (older versions negotiate); done 2026-12-20 |
+| App/client MCP servers | Present with desktop | `opencode_console` = 25 tools, not in config | `scan --native` + plugin RPC `tools` merge unknown namespaces (auto-enrichment in apply/launch remains) |
+| Policies / Console hard bounds | Documented | Present (no local `policies` key today) | Local `policies` + `experimental.policies` parsed and marked `policy_denied`; Console delivery not visible locally |
+| Explicit `skills` sources, MCP skills, autoinvoke | V2 documented | Supported natively | Explicit paths scanned, URLs warned, advertised/autoinvoke budget applied; MCP skills remain |
+
+## 7. Open probes (before/while implementing P0)
+
+1. Install or fetch **stable v2.6.4** in an isolated location (no overwrite of
+   `~/.opencode/bin`) and probe: `plugin` manager, GUI contract version,
+   config schema keys, MCP protocol version. Needed for the stable column
+   above and for contract tests (advisory §7). **Done from temp downloads
+   (2026-12-20).**
+2. `opencode plugin list --builtin` against a running isolated server, to
+   record built-in server plugin ids. **Still open** (the plugin list endpoint
+   was probed; the CLI subcommand needs a reachable service).
+3. Verify Desktop GUI-part load + confirmation flow with a minimal local
+   plugin directory (`plugins` array or `~/.config/opencode/plugins`), using
+   a temp config. **Server-side manifest validation verified**; interactive
+   desktop load/approval still open.
+4. Locate OpenCode auth/credential storage (data dir vs config dir) to decide
+   the strict-mode credential strategy (P0.4) without copying secrets.
+   **Resolved:** config/data are separate roots; strict runtime strips literal
+   credentials and keeps references/the data-dir auth store.
