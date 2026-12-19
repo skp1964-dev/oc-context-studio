@@ -4,8 +4,100 @@ Context-profile manager for OpenCode V2. The app scans what OpenCode advertises
 (skills, MCP servers, instruction files), estimates the fixed prompt in tokens,
 and writes **profiles** that hide everything the user did not select.
 
-Read `docs/DESIGN.md` before changing behaviour and `docs/USERGUIDE+TUTORIAL.md`
-before changing the CLI or UI surface.
+> **Phase: design revision (2026-12-19).** Start with the handover below and
+> `docs/design-revision/REPORT-ocstudio-advisory.md`. The invariants and traps
+> below describe the current implementation, not the final target.
+
+## Design revision handover — 2026-12-19
+
+This repository has entered a design/implementation revision after an owner-requested
+review of how OC Context Studio should sit alongside current and emerging OpenCode V2.
+
+### Read first
+
+1. `docs/design-revision/REPORT-ocstudio-advisory.md` — the primary design review:
+   overlap analysis against native agents, skills, MCP, permissions/policies, plugins
+   and config; target architecture; P0/P1/P2 recommendations.
+2. `docs/design-revision/REPORT-chat-input.md` and
+   `docs/design-revision/REPORT.md` — background host/context reports from the
+   OpenCode 0.0.0-dev-1500 upgrade and the chat-composer fix. They are historical
+   records, not ocstudio specifications. They contain local host details and the
+   DSH AppImage safety incident; read its safety note before launching OpenCode from
+   a DSH-launched shell. Any `/home/sysadmin/tmp/opencode-reinstall/` paths in them
+   are historical scratch paths.
+3. `docs/DESIGN.md`, `docs/PLAN.md`, `docs/PLUGINS.md`, `docs/AGENT_API.md`, and
+   `docs/USERGUIDE+TUTORIAL.md` — current architecture and surface. Some of these
+   are known to be stale or contradictory; see the advisory.
+
+### Revision mandate
+
+The advisory's central recommendation is to stop growing OC Context Studio into a
+parallel OpenCode runtime/control plane and make it the profile-authoring,
+fixed-prompt accounting/measurement and plugin-UI layer. OpenCode should own agents,
+skills, MCP config/connections, permissions/policies, config precedence, sessions and
+plugin lifecycle. Consolidate the integration into one official OpenCode plugin
+package (server commands/RPC + Desktop GUI part) and native plugin management; keep
+the standalone GUI/CLI for deep authoring. The advisory is the starting brief, not
+an approved final specification: confirm changes that remove features, alter defaults
+or affect user data with the owner before implementing.
+
+### P0 focus
+
+- **Plugin convergence.** One official plugin package with server, GUI
+  (`./gui-experimental`) and RPC parts; use native `opencode plugin` management.
+  Verify the installed Rust desktop supports the package GUI part; if not, keep the
+  separate Psychoscript plugin as a temporary bridge while consolidating.
+- **Tool surface.** Move management actions to commands/GUI/RPC; remove the 22-tool
+  mutating MCP server from normal profiles; make any agent tool opt-in/read-only;
+  no always-registered mutating tool.
+- **Native authority.** Respect policies/Console hard bounds; include app/client MCP
+  servers (for example the 25-tool `opencode_console`) and plugin tools; add
+  `subagent` rules; merge global permissions in strict runtime.
+- **Strict mode.** Keep it opt-in; preserve global permissions, explicit
+  skills/instructions, policies and required plugins; decide credential handling; do
+  not let it weaken security or hide the project's own plugin.
+- **Current V2 semantics.** Support explicit `skills` sources, MCP skills/catalogs,
+  autoinvoke in budget, the current MCP protocol, `mcp.servers`/`disabled`, and
+  official plugin package/RPC; support stable and dev.
+- **Hygiene.** Fix documentation/state drift (the duplicated AGENTS content has been
+  removed), add compatibility/contract tests, and update invariants with behavior
+  changes.
+
+### Working agreement
+
+- The invariants and traps below describe the current implementation at commit
+  `bbc0696`. Some are expected to be superseded by this revision (plugin packaging,
+  default model tool surface, strict-runtime behavior, overlay primacy). Do not
+  silently break them, and do not treat the advisory as automatically overriding the
+  owner; update them in the same PR as the approved behavior change.
+- Write design decisions and assumptions in `docs/design-revision/` (or update
+  `PLAN.md`) before large changes. Keep decisions small, testable and reversible.
+- Preserve safety: back up user/profile data; no implicit global config writes; no
+  secrets in logs or commits; use `OCSTUDIO_HOME`, `OPENCODE_CONFIG_DIR` and temporary
+  sessions for tests; never test against the user's real sessions without consent.
+- Use the existing quality gates (`cargo fmt`, clippy `-D warnings`, `cargo test`,
+  release build, CLI smoke tests) plus plugin/agent/config/context contract checks
+  against stable and dev OpenCode.
+- Update DESIGN, PLAN, PLUGINS, README and this file with behavior changes. Date
+  snapshot data; static counts in docs are not specifications.
+- Keep the standalone GUI's deep authoring and budget/doctor work. Do not add another
+  agent editor, MCP/skill manager, policy engine, plugin registry, session browser or
+  always-on tool surface.
+
+### Handover snapshot (2026-12-19; re-verify before acting)
+
+Current global config: 38 MCP definitions, 34 disabled. `work` profile: 228 skills,
+10 servers. Global skill roots: 331 `SKILL.md` files. The current home Build session:
+5 MCP servers / 51 MCP tools, including 25 from `opencode_console` and 22 from
+`ocstudio`. Plugin status reports neither plugin registered;
+`~/.config/ocstudio/plugin-state.json` still records the legacy `ocs_bin`
+`/usr/bin/ocs`. These are evidence for the advisory, not permanent invariants.
+
+## Current implementation guidance
+
+For current implementation work, read `docs/DESIGN.md` before changing behaviour
+and `docs/USERGUIDE+TUTORIAL.md` before changing the CLI or UI surface. The design
+revision handover above takes precedence for the new phase.
 
 ## Build, test, install
 
@@ -63,10 +155,11 @@ crates/cli/src/main.rs         clap surface, project/session/launch commands
 crates/gui/src/main.rs         egui app, measurement thread, launcher dialog
 crates/gui/src/launcher.rs     launch target, project/session picker, profile overlay
 packaging/                     .desktop templates, icon
-docs/                          DESIGN.md, USERGUIDE+TUTORIAL.md, session-aware-launch.md
+docs/                          DESIGN.md, PLAN.md, PLUGINS.md, AGENT_API.md,
+                               USERGUIDE+TUTORIAL.md, design-revision/
 ```
 
-## Invariants (do not break)
+## Invariants (current implementation — change only with an approved design revision)
 
 1. **Permission order** is deny-first, allow-last: `skill *` deny → per-skill
    allows, then per-server `<server>_*` deny → per-server allows. No broad
@@ -75,8 +168,11 @@ docs/                          DESIGN.md, USERGUIDE+TUTORIAL.md, session-aware-l
 2. **MCP tool permission names** are `<server>_<tool>` (normalised by OpenCode).
    Never assume the raw tool name. Per-server denies use `<server>_*` globs.
 3. **Generated files are prefixed `ocstudio-`** and live in
-   `~/.config/opencode/agents/` or `~/.config/ocstudio/runtime/`. The app must
-   never write `~/.config/opencode/opencode.jsonc`.
+   `~/.config/opencode/agents/` or `~/.config/ocstudio/runtime/`. Normal apply,
+   onboarding and profile operations must not write
+   `~/.config/opencode/opencode.jsonc`; only explicit user-initiated global
+   export and plugin-registration commands may modify it, through the validated,
+   backed-up, atomic path in invariant 13.
 4. **Runtime configs list every known server**, with `disabled: true` for the
    unselected ones. Servers merge by name across config documents; omission
    cannot remove a global server.
@@ -125,73 +221,7 @@ docs/                          DESIGN.md, USERGUIDE+TUTORIAL.md, session-aware-l
     runtime: that would pay the full catalog and could run tools.
 15. **Desktop deep links.** Scheme detection via `xdg-mime query default x-scheme-handler/opencode-desktop`
     chooses `opencode-desktop://` (dev) or `opencode://` (stable). Session IDs
-    are validated as `^ses[A-Za-z0-9._-]+# AGENTS.md — oc-context-studio
-
-Context-profile manager for OpenCode V2. The app scans what OpenCode advertises
-(skills, MCP servers, instruction files), estimates the fixed prompt in tokens,
-and writes **profiles** that hide everything the user did not select.
-
-Read `docs/DESIGN.md` before changing behaviour and `docs/USERGUIDE+TUTORIAL.md`
-before changing the CLI or UI surface.
-
-## Build, test, install
-
-```sh
-cargo build --release          # binaries: target/release/{ocstudio-cli,ocstudio}
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test                     # core unit tests
-./target/release/ocstudio-cli scan      # smoke test against the real machine
-./target/release/ocstudio-cli models    # detected provider/model list
-./target/release/ocstudio-cli completions bash | head
-./target/release/ocstudio-cli skill list
-./target/release/ocstudio-cli mcp list
-make install                   # ~/.local/bin
-make install-desktop           # menu entry + icon
-```
-
-Debian package and release assets:
-
-```sh
-dpkg-buildpackage -us -uc -b -d   # .deb in the parent directory
-dpkg-buildpackage -us -uc -S -d   # Debian source package
-```
-
-CI and the tag-driven release live in `.github/workflows/`. The version in
-`Cargo.toml` and `debian/changelog` must match the release tag (`vX.Y.Z`);
-`docs/PACKAGING.md` documents the full procedure.
-
-Isolate state while experimenting:
-
-```sh
-OCSTUDIO_HOME=/tmp/ocstudio-test ./target/release/ocstudio-cli profile new x --preset lean
-OCSTUDIO_HOME=/tmp/ocstudio-test ./target/release/ocstudio
-```
-
-`OPENCODE_CONFIG_DIR` is honoured by the scanner, so a fake config dir can be
-used for inventory tests. `OPENCODE_BIN` overrides the launched binary.
-
-## Layout
-
-```
-crates/core/src/inventory.rs   skill roots, frontmatter, config parsing, deny matching
-crates/core/src/measure.rs     MCP initialize probes (stdio + HTTP), cache
-crates/core/src/models.rs      opencode models discovery, cache, recent models
-crates/core/src/library.rs     managed skill/MCP onboarding, HTTP catalogs
-crates/core/src/config_edit.rs comment-preserving JSONC export to global config
-crates/core/src/profile.rs     Profile schema, presets, ordered rules, budget
-crates/core/src/apply.rs       agent Markdown, runtime config, launch, Desktop deep links
-crates/core/src/workspace.rs   OpenCode project/session API client, overlay rules
-crates/core/src/doctor.rs      findings
-crates/core/src/plugin.rs      plugin registration and maintenance
-crates/cli/src/main.rs         clap surface, project/session/launch commands
-crates/gui/src/main.rs         egui app, measurement thread, launcher dialog
-crates/gui/src/launcher.rs     launch target, project/session picker, profile overlay
-packaging/                     .desktop templates, icon
-docs/                          DESIGN.md, USERGUIDE+TUTORIAL.md, session-aware-launch.md
-```
-
- before building URLs. Desktop stdio
+    are validated as `^ses[A-Za-z0-9._-]+$` before building URLs. Desktop stdio
     must be detached (`Stdio::null()`) to avoid blocking the launcher.
 
 ## Adding a feature
@@ -328,3 +358,5 @@ screenshot if layout changed.
 - `docs/PLUGINS.md` — plugin surfaces (OpenCode / opencode-desktop): bridge trade-offs, `ocstudio-cli plugin` maintenance commands.
 - `docs/USERGUIDE+TUTORIAL.md` — install, tutorials, CLI reference, troubleshooting.
 - `README.md` — one-page overview.
+- `docs/design-revision/REPORT-ocstudio-advisory.md` — design revision brief (read first).
+- `docs/design-revision/REPORT-chat-input.md`, `docs/design-revision/REPORT.md` — background OpenCode/host reports.
