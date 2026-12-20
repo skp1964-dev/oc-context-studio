@@ -45,14 +45,15 @@ ocstudio-plugin     one OpenCode plugin package: server + RPC + Desktop GUI
 - **Profiles** are plain JSON: a set of skill IDs, a set of MCP servers, a model
   and a context window. Everything not listed is denied.
 - **Session-aware launcher** browses OpenCode projects and sessions through the
-  shared service. Resume unchanged, apply a profile overlay, create or fork a
-  session, or opt into strict terminal isolation for a new session.
+  shared service. Resume unchanged, switch a session to a profile agent, create
+  or fork a session, or opt into strict terminal isolation. An experimental
+  permission overlay can preserve the current agent (e.g. plan/build).
 - **Two ways to apply**:
-  - *Soft* — writes `~/.config/opencode/agents/ocstudio-<name>.md` with
-    `permissions` rules. Switch with Tab / `/agent` in a running TUI. No restart,
-    no config rewrite. Skills and MCP instructions disappear from the next model
-    step because OpenCode rebuilds both from the session permission policy.
-  - *Hard* — writes an isolated runtime directory
+  - *Native agent (default)* — writes `~/.config/opencode/agents/ocstudio-<name>.md`
+    with `permissions` rules. Switch with Tab / `/agent` in a running TUI. No
+    restart, no config rewrite. Skills and MCP tool access change at the next
+    model step because OpenCode rebuilds permissions from the selected agent.
+  - *Strict runtime (opt-in)* — writes an isolated runtime directory
     (`~/.config/ocstudio/runtime/<name>/`) with all unselected servers
     `disabled: true` and launches `opencode --standalone` with
     `OPENCODE_CONFIG_DIR` pointing at it. Costs nothing in context and nothing

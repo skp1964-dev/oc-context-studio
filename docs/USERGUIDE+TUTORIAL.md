@@ -237,12 +237,15 @@ sessions, then choose a session or **+ New session**. **Include child sessions**
 adds forked sessions to the list. The filter matches project names/directories
 and session titles/directories.
 
-- **None — keep the session’s rules** resumes without changing a session. A
-  selected profile applies that profile’s permission overlay before opening.
+- **None** resumes without changing a session. A selected profile switches the
+  session to the profile’s native agent before opening. The experimental
+  **permission overlay** checkbox keeps the current agent and applies session
+  permission rules instead.
 - **New session** creates a session in the selected project directory; a chosen
-  profile sets its agent, model, permissions and OC Context Studio marker.
+  profile sets its agent and model (native agent only; no session permission
+  copy or overlay marker).
 - **Fork session** creates and opens a child conversation. A chosen profile is
-  applied to the child, not the parent.
+  switched onto the child agent (or the experimental overlay), not the parent.
 - **Strict terminal isolation** is available only for new terminal sessions with
   a profile. It uses the profile runtime config and `--standalone`; it does not
   target Desktop or change an existing session.
@@ -518,10 +521,10 @@ ocstudio-cli test-model <provider/model>
 ocstudio-cli measure [--all] [--server NAME]... [--timeout SECS] [--json] [--cwd DIR]
 ocstudio-cli budget PROFILE [--json] [--cwd DIR]
 ocstudio-cli apply PROFILE
-ocstudio-cli launch PROFILE [--directory DIR] [-- OPENCODE ARGS...]
+ocstudio-cli launch [PROFILE] [--profile NAME] [--directory DIR] [--strict] [--use-desktop] [--choose] [-- OPENCODE ARGS...]
 ocstudio-cli projects [--all] [--json]
 ocstudio-cli sessions [--project ID] [--cwd DIR] [--limit N] [--all] [--children] [--json]
-ocstudio-cli launch --session ID [--profile NAME] [--use-desktop] [--choose]
+ocstudio-cli launch --session ID [--profile NAME] [--overlay] [--use-desktop] [--choose]
 ocstudio-cli profile unapply --session ID
 ocstudio-cli revert PROFILE
 ocstudio-cli profile list [--json]
@@ -615,12 +618,16 @@ ocstudio-cli launch --session <session-id> --profile lean
 ocstudio-cli profile unapply --session <session-id>
 ```
 
-Applying a profile updates the session's permissions through the OpenCode
-service. Existing foreign permission rules are preserved; unapply removes only
-the rules OC Context Studio recorded. This hides unselected skills and MCP tools
-on the next step but does not disconnect MCP servers or change the model or
-instruction files. The profile-first `ocstudio-cli launch PROFILE` path remains the
-isolated runtime launch for a new process.
+Applying a profile switches the session to the profile's native agent, which
+also selects the profile's model; unapply restores the previous agent when it is
+still the applied one. `--overlay` (experimental) keeps the current agent and
+patches session permissions instead; unapply removes only the rules OC Context
+Studio recorded and preserves foreign rules. Neither path disconnects MCP
+servers or changes shared instruction files.
+
+`ocstudio-cli launch PROFILE` and `launch --profile NAME` (without `--session`)
+create a new native-agent session through the shared service. Add `--strict` for
+the legacy isolated runtime + `--standalone` escape hatch.
 
 ## 9. Files and state
 

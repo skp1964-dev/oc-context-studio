@@ -212,17 +212,29 @@ docs/                          DESIGN.md, PLAN.md, PLUGINS.md, AGENT_API.md,
     from the copy; keep `{env:...}`/`{identity:...}` references — the native
     auth store and inherited environment are the credential source. Write the
     runtime file `0600`.
-11. **Session-scoped profile overlays.** `session.permission` persists a profile
-    ruleset that layers on top of the agent's permissions (last-match-wins). The
-    overlay is applied via `PATCH /api/session/{id}` and survives resume without
-    service restart or config-dir isolation. A marker in `session.metadata` tracks
-    which profile was applied; merge must preserve foreign rules (not overwrite).
-12. **Launch preparation.** `ocstudio-cli launch` now supports three modes:
-    - Resume: open an existing session unchanged.
-    - Overlay: apply a profile to a session via the API, or to a new session.
-    - Strict: use the runtime config + `--standalone` for full isolation.
+11. **Session markers and (experimental) overlays.** The native profile agent
+    is the primary application. Session permission overlays
+    (`PATCH /api/session/{id}`) are experimental and kept for preserving the
+    current agent (e.g. plan/build) on an existing session; they layer on top
+    of the agent's permissions (last-match-wins). `session.metadata.ocstudio`
+    records `{profile, applied_at, rules}`; a native agent application records
+    `rules: []` plus `applied_agent` and `previous_agent` (so `profile unapply`
+    restores the previous agent only if the applied agent is still current).
+    Merge must preserve foreign metadata/rules and never overwrite them.
+12. **Launch preparation.** Native agent first:
+    - New profile session (CLI `launch <profile>`, `launch --profile NAME`
+      without `--session`, or GUI New): write/select the generated native agent
+      as the session agent; do not copy profile permission rules into the
+      session.
+    - Resume: open unchanged, or with `--profile` switch the session to the
+      profile agent via `POST /api/session/{id}/agent`. `--overlay` (experimental,
+      also a GUI checkbox) applies session permissions instead, preserving the
+      current agent.
+    - Strict: `--strict` / the GUI strict checkbox uses the runtime config +
+      `--standalone` for full isolation; it is an opt-in escape hatch.
     Clear inherited `OPENCODE_MODEL`/`OPENCODE_CONFIG*`/`OPENCODE_SESSION_ID`.
-    Respect explicit `--session`/`--profile`/`--strict`.
+    Respect explicit `--session`/`--profile`/`--overlay`/`--strict`; session-
+    selection args are rejected for native new sessions.
 13. **Global export goes through `config_edit`.** It must validate the edited
     document with `json5`, verify the server is present, back the original up,
     and write atomically. Exports default to `disabled: true` to avoid context
@@ -296,11 +308,13 @@ cargo build --release
 ./target/release/ocstudio-cli profile new demo --preset lean
 ./target/release/ocstudio-cli budget demo
 ./target/release/ocstudio-cli apply demo
-./target/release/ocstudio-cli launch --session <id> --profile demo    # overlay apply
+./target/release/ocstudio-cli launch --session <id> --profile demo    # native agent switch
+./target/release/ocstudio-cli launch --session <id> --profile demo --overlay  # experimental overlay
 ./target/release/ocstudio-cli launch --session <id>                  # resume unchanged
 ./target/release/ocstudio-cli profile unapply --session <id>
-./target/release/ocstudio-cli launch demo -- --help   # proves env + exec path
+./target/release/ocstudio-cli launch demo --strict -- --help   # proves strict env + exec path
 ./target/release/ocstudio-cli revert demo
+scripts/agent-contract.sh target/release/ocstudio-cli /usr/share/opencode-dev/opencode-cli dev-1500
 ```
 
 For a policy change, verify the isolated config actually reports the reduced
@@ -391,7 +405,10 @@ screenshot if layout changed.
 - **Session metadata and rule merging.** When applying a profile, read the
   session first, diff out the previously-applied rules (tracked in metadata),
   add the new overlay, and write atomically. Never overwrite — foreign rules
-  may be present. Reapplying is idempotent; unapply removes only the marker.
+  may be present. Reapplying is idempotent; unapply removes only the marker
+  and rules. Native agent application stores `applied_agent`/`previous_agent`
+  in the marker; unapply restores the previous agent only when the applied
+  agent is still the session's current agent.
 - **Desktop scheme and deep links.** The scheme (opencode-desktop:// vs opencode://) must be
   detected at launch time. Session IDs in the URL must be validated before
   passing to xdg-open. Stdio must be detached so the launcher process exits

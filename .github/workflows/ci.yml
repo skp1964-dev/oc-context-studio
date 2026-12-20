@@ -53,6 +53,21 @@ jobs:
           ./target/release/ocstudio-cli --help > /dev/null
           ./target/release/ocstudio --help | grep -q usage
 
+      - name: Download and verify stable OpenCode
+        run: |
+          set -euo pipefail
+          curl -L --fail --retry 2 -o /tmp/opencode.tar.gz \
+            https://github.com/anomalyco/opencode/releases/download/v2.6.4/opencode-linux-x64.tar.gz
+          curl -L --fail --retry 2 -o /tmp/SHA256SUMS \
+            https://github.com/anomalyco/opencode/releases/download/v2.6.4/SHA256SUMS
+          mv /tmp/opencode.tar.gz /tmp/opencode-linux-x64.tar.gz
+          (cd /tmp && sha256sum --ignore-missing -c SHA256SUMS)
+          mkdir -p /tmp/opencode
+          tar -xzf /tmp/opencode-linux-x64.tar.gz -C /tmp/opencode
+
+      - name: Agent/session contract (stable 2.6.4)
+        run: scripts/agent-contract.sh target/release/ocstudio-cli /tmp/opencode/opencode 2.6.4
+
   deb:
     name: Debian package
     runs-on: ubuntu-24.04

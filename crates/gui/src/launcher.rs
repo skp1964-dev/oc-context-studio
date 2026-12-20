@@ -20,6 +20,7 @@ pub struct LauncherState {
     new_session: bool,
     profile_choice: Option<String>,
     strict: bool,
+    overlay: bool,
     show_all: bool,
     show_children: bool,
     filter: String,
@@ -53,6 +54,7 @@ impl Default for LauncherState {
             new_session: true,
             profile_choice: None,
             strict: false,
+            overlay: false,
             show_all: false,
             show_children: false,
             filter: String::new(),
@@ -72,6 +74,7 @@ impl LauncherState {
         self.new_session = true;
         self.profile_choice = None;
         self.strict = false;
+        self.overlay = false;
         self.show_all = false;
         self.show_children = false;
         self.filter.clear();
@@ -202,10 +205,10 @@ impl LauncherState {
                     ui.separator();
                     if self.target == LaunchTarget::OpenCodeDesktop {
                         ui.label("Desktop opens the selected session in the app.")
-                            .on_hover_text("Profile overlays are applied through the OpenCode service before the deep link opens.");
+                            .on_hover_text("Profiles are applied through the OpenCode service before the deep link opens.");
                     } else {
                         ui.label("Terminal uses the shared OpenCode service.")
-                            .on_hover_text("Resume, create, or fork sessions; profile rules are applied through the service.");
+                            .on_hover_text("Resume or create sessions; profiles switch the session to the native profile agent (or use the experimental permission overlay).");
                     }
                 });
                 ui.separator();
@@ -310,7 +313,7 @@ impl LauncherState {
                                     ui.horizontal(|ui| {
                                         ui.add_space(24.0);
                                         ui.small(format!("agent: {}", session.agent.as_deref().unwrap_or("default")));
-                                        if let Some(profile) = session_profile(session) {
+                                        if let Some(profile) = session_profile(session, profiles) {
                                             ui.label(RichText::new(format!("profile: {profile}")).color(Color32::from_rgb(90, 150, 210)));
                                         }
                                         if let Some(project) = self.projects.iter().find(|project| {
@@ -331,6 +334,7 @@ impl LauncherState {
                                     self.selected_session = Some(session_id);
                                     self.new_session = false;
                                     self.strict = false;
+                                    self.overlay = false;
                                 }
                                 if visible_sessions.is_empty() && !self.sessions_loading {
                                     if self.sessions.is_empty() {
@@ -343,6 +347,7 @@ impl LauncherState {
                                     self.new_session = true;
                                     self.selected_session = None;
                                     self.strict = false;
+                                    self.overlay = false;
                                 }
                             });
                     } else if !self.projects_loading {
@@ -353,12 +358,12 @@ impl LauncherState {
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.label("Profile");
-                    let label = self.profile_choice.as_deref().unwrap_or("None — keep the session's rules");
+                    let label = self.profile_choice.as_deref().unwrap_or("None — no profile");
                     egui::ComboBox::from_id_salt("launcher-profile-choice")
                         .selected_text(label)
                         .width(280.0)
                         .show_ui(ui, |ui| {
-                            if ui.selectable_label(self.profile_choice.is_none(), "None — keep the session's rules").clicked() {
+                            if ui.selectable_label(self.profile_choice.is_none(), "None — no profile").clicked() {
                                 self.profile_choice = None;
                             }
                             for profile in profiles {
@@ -380,6 +385,22 @@ impl LauncherState {
                 });
                 if !strict_allowed {
                     self.strict = false;
+                }
+                let overlay_allowed = !self.new_session
+                    && self.profile_choice.is_some()
+                    && !self.strict;
+                ui.add_enabled_ui(overlay_allowed, |ui| {
+                    ui.checkbox(
+                        &mut self.overlay,
+                        "Experimental: permission overlay (keep current agent)",
+                    )
+                    .on_hover_text(
+                        "Apply the profile as session permission rules instead of switching to the profile agent. \
+                         Use this to preserve plan/build on an existing session.",
+                    );
+                });
+                if !overlay_allowed {
+                    self.overlay = false;
                 }
 
                 if let Some(error) = &self.error {
@@ -509,6 +530,7 @@ impl LauncherState {
         if target_changed {
             self.profile_choice = None;
             self.strict = false;
+            self.overlay = false;
             self.start_projects();
         }
         if close_requested {
@@ -579,7 +601,11 @@ impl LauncherState {
         let profile_mode = if self.strict {
             ProfileMode::Strict
         } else if self.profile_choice.is_some() {
-            ProfileMode::Overlay
+            if self.overlay && !self.new_session {
+                ProfileMode::Overlay
+            } else {
+                ProfileMode::Agent
+            }
         } else {
             ProfileMode::None
         };
@@ -675,12 +701,20 @@ fn matches_filter(filter: &str, first: &str, second: &str) -> bool {
         || second.to_ascii_lowercase().contains(&filter)
 }
 
-fn session_profile(session: &SessionRef) -> Option<&str> {
-    session
+fn session_profile(session: &SessionRef, profiles: &[Profile]) -> Option<String> {
+    if let Some(profile) = session
         .metadata
         .get("ocstudio")
         .and_then(|marker| marker.get("profile"))
         .and_then(|value| value.as_str())
+    {
+        return Some(profile.to_string());
+    }
+    let agent = session.agent.as_deref()?;
+    profiles
+        .iter()
+        .find(|profile| profile.agent_id() == agent)
+        .map(|profile| profile.name.clone())
 }
 
 fn relative_time(timestamp_ms: u64) -> String {

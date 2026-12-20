@@ -152,8 +152,58 @@ pub fn remember_profile_model(p: &Profile) -> Option<Vec<String>> {
     p.model.as_deref().map(models::remember)
 }
 
-/// Effective launch directory: an explicit override wins over the
-/// profile's persisted `launch_cwd`.
+/// Apply a profile by switching the session to its generated native agent.
+/// Removes any previous OC Context Studio overlay/marker first and records the
+/// previous agent so `profile unapply` can restore it.
+pub fn apply_profile_agent_to_session(
+    session_id: &str,
+    selected_profile: &Profile,
+    inv: &Inventory,
+) -> Result<workspace::SessionRef> {
+    let current = workspace::get_session(session_id)?;
+    let previous = ocstudio_marker(&current.metadata)?;
+    let applied_agent = selected_profile.agent_id();
+    let previous_agent = match &previous {
+        Some(marker) if marker.applied_agent.is_some() => marker
+            .previous_agent
+            .clone()
+            .or_else(|| current.agent.clone()),
+        Some(_) => current.agent.clone(),
+        None => current.agent.clone(),
+    };
+    apply::write_agent(selected_profile, inv)?;
+    if previous.is_some() {
+        clear_profile_from_session(session_id)?;
+    }
+    workspace::set_session_agent(session_id, &applied_agent)?;
+    let updated = workspace::get_session(session_id)?;
+    let mut metadata = metadata_object(updated.metadata.clone())?;
+    let previous_agent = previous_agent.filter(|agent| agent != &applied_agent);
+    metadata.insert(
+        "ocstudio".into(),
+        profile_marker_value_with_agent(
+            selected_profile,
+            &[],
+            Some(&applied_agent),
+            previous_agent.as_deref(),
+        )?,
+    );
+    workspace::patch_session(session_id, None, Some(Value::Object(metadata)))?;
+    let updated = workspace::get_session(session_id)?;
+    anyhow::ensure!(
+        updated.agent.as_deref() == Some(applied_agent.as_str()),
+        "OpenCode did not switch the session to the profile agent"
+    );
+    anyhow::ensure!(
+        ocstudio_marker(&updated.metadata)?.is_some_and(|marker| {
+            marker.profile == selected_profile.name
+                && marker.applied_agent.as_deref() == Some(applied_agent.as_str())
+        }),
+        "OpenCode did not persist the OC Context Studio session marker"
+    );
+    Ok(updated)
+}
+
 /// Apply a profile's permissions to a live session without replacing foreign rules.
 pub fn apply_profile_to_session(
     session_id: &str,
@@ -226,7 +276,7 @@ pub fn clear_profile_from_session(session_id: &str) -> Result<workspace::Session
         Some(Value::Object(metadata)),
     )?;
 
-    let updated = workspace::get_session(session_id)?;
+    let mut updated = workspace::get_session(session_id)?;
     anyhow::ensure!(
         updated.permissions == permissions,
         "OpenCode did not restore the session's previous permissions"
@@ -235,6 +285,22 @@ pub fn clear_profile_from_session(session_id: &str) -> Result<workspace::Session
         ocstudio_marker(&updated.metadata)?.is_none(),
         "OpenCode did not clear the OC Context Studio session marker"
     );
+    // A native agent application is undone by restoring the previous agent,
+    // but only when the user has not switched the agent in the meantime.
+    let restore = marker
+        .applied_agent
+        .as_deref()
+        .is_some_and(|applied| updated.agent.as_deref() == Some(applied));
+    if restore {
+        if let Some(previous) = marker.previous_agent.as_deref() {
+            workspace::set_session_agent(session_id, previous)?;
+            updated = workspace::get_session(session_id)?;
+            anyhow::ensure!(
+                updated.agent.as_deref() == Some(previous),
+                "OpenCode did not restore the session's previous agent"
+            );
+        }
+    }
     Ok(updated)
 }
 
@@ -242,17 +308,35 @@ pub fn clear_profile_from_session(session_id: &str) -> Result<workspace::Session
 struct ProfileMarker {
     profile: String,
     rules: Vec<crate::Rule>,
+    applied_agent: Option<String>,
+    previous_agent: Option<String>,
 }
 
 fn profile_marker_value(profile: &Profile, rules: &[crate::Rule]) -> Result<Value> {
-    Ok(json!({
+    profile_marker_value_with_agent(profile, rules, None, None)
+}
+
+fn profile_marker_value_with_agent(
+    profile: &Profile,
+    rules: &[crate::Rule],
+    applied_agent: Option<&str>,
+    previous_agent: Option<&str>,
+) -> Result<Value> {
+    let mut value = json!({
         "profile": profile.name,
         "applied_at": SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .context("read system clock")?
             .as_millis(),
         "rules": rules,
-    }))
+    });
+    if let Some(agent) = applied_agent {
+        value["applied_agent"] = json!(agent);
+    }
+    if let Some(agent) = previous_agent {
+        value["previous_agent"] = json!(agent);
+    }
+    Ok(value)
 }
 fn ocstudio_marker(metadata: &Value) -> Result<Option<ProfileMarker>> {
     let Some(marker) = metadata.get("ocstudio") else {
@@ -271,7 +355,20 @@ fn ocstudio_marker(metadata: &Value) -> Result<Option<ProfileMarker>> {
         .cloned()
         .context("session metadata.ocstudio.rules is missing")
         .and_then(|value| serde_json::from_value(value).context("parse OC Context Studio rules"))?;
-    Ok(Some(ProfileMarker { profile, rules }))
+    let applied_agent = object
+        .get("applied_agent")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let previous_agent = object
+        .get("previous_agent")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    Ok(Some(ProfileMarker {
+        profile,
+        rules,
+        applied_agent,
+        previous_agent,
+    }))
 }
 
 fn metadata_object(metadata: Value) -> Result<Map<String, Value>> {
@@ -314,6 +411,10 @@ pub enum LaunchMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProfileMode {
     None,
+    /// Apply the profile by selecting its generated native agent.
+    Agent,
+    /// Experimental: apply the profile as session permissions while keeping
+    /// the current agent (preserves plan/build on an existing session).
     Overlay,
     Strict,
 }
@@ -345,8 +446,8 @@ pub fn execute_launch(plan: &LaunchPlan<'_>, inv: &Inventory) -> Result<LaunchOu
     );
     match plan.profile_mode {
         ProfileMode::None => anyhow::ensure!(plan.profile.is_none(), "select a profile mode"),
-        ProfileMode::Overlay => {
-            anyhow::ensure!(plan.profile.is_some(), "overlay mode needs a profile")
+        ProfileMode::Agent | ProfileMode::Overlay => {
+            anyhow::ensure!(plan.profile.is_some(), "the profile mode needs a profile")
         }
         ProfileMode::Strict => {
             anyhow::ensure!(plan.profile.is_some(), "strict mode needs a profile");
@@ -372,12 +473,22 @@ pub fn execute_launch(plan: &LaunchPlan<'_>, inv: &Inventory) -> Result<LaunchOu
                 session.project_id == plan.project.id,
                 "selected session does not belong to the selected project"
             );
-            if plan.profile_mode == ProfileMode::Overlay {
-                apply_profile_to_session(
-                    &session.id,
-                    plan.profile.context("overlay mode needs a profile")?,
-                    inv,
-                )?;
+            match plan.profile_mode {
+                ProfileMode::Agent => {
+                    apply_profile_agent_to_session(
+                        &session.id,
+                        plan.profile.context("agent mode needs a profile")?,
+                        inv,
+                    )?;
+                }
+                ProfileMode::Overlay => {
+                    apply_profile_to_session(
+                        &session.id,
+                        plan.profile.context("overlay mode needs a profile")?,
+                        inv,
+                    )?;
+                }
+                ProfileMode::None | ProfileMode::Strict => {}
             }
             (session.id.clone(), false)
         }
@@ -387,8 +498,6 @@ pub fn execute_launch(plan: &LaunchPlan<'_>, inv: &Inventory) -> Result<LaunchOu
                 "new session cannot have a parent session"
             );
             let profile = plan.profile;
-            let mut permissions = Vec::new();
-            let mut metadata = Value::Object(Map::new());
             let mut agent = None;
             let mut model = None;
             let title;
@@ -396,24 +505,15 @@ pub fn execute_launch(plan: &LaunchPlan<'_>, inv: &Inventory) -> Result<LaunchOu
                 apply::write_agent(profile, inv)?;
                 agent = Some(profile.agent_id());
                 model = profile.model.as_deref();
-                if plan.profile_mode == ProfileMode::Overlay {
-                    title = format!("{} (profile)", profile.name);
-                    let known_servers: Vec<String> = inv
-                        .servers
-                        .iter()
-                        .map(|server| server.name.clone())
-                        .collect();
-                    permissions = profile.overlay_rules(&known_servers);
-                    validate_overlay(&permissions)?;
-                    metadata = json!({
-                        "ocstudio": profile_marker_value(profile, &permissions)?,
-                    });
-                } else {
-                    title = format!("{} (strict)", profile.name);
-                }
+                // New sessions use the native agent only; the permission
+                // overlay exists for existing sessions that must keep their
+                // current agent (e.g. plan/build).
+                title = format!("{} (profile)", profile.name);
             } else {
                 title = "New session".to_string();
             }
+            let permissions = Vec::new();
+            let metadata = Value::Object(Map::new());
             let session = workspace::create_session(
                 &plan.directory,
                 agent.as_deref(),
@@ -431,12 +531,22 @@ pub fn execute_launch(plan: &LaunchPlan<'_>, inv: &Inventory) -> Result<LaunchOu
                 "selected session does not belong to the selected project"
             );
             let fork = workspace::fork_session(&parent.id)?;
-            if plan.profile_mode == ProfileMode::Overlay {
-                apply_profile_to_session(
-                    &fork.id,
-                    plan.profile.context("overlay mode needs a profile")?,
-                    inv,
-                )?;
+            match plan.profile_mode {
+                ProfileMode::Agent => {
+                    apply_profile_agent_to_session(
+                        &fork.id,
+                        plan.profile.context("agent mode needs a profile")?,
+                        inv,
+                    )?;
+                }
+                ProfileMode::Overlay => {
+                    apply_profile_to_session(
+                        &fork.id,
+                        plan.profile.context("overlay mode needs a profile")?,
+                        inv,
+                    )?;
+                }
+                ProfileMode::None | ProfileMode::Strict => {}
             }
             (fork.id, true)
         }
@@ -464,6 +574,8 @@ pub fn execute_launch(plan: &LaunchPlan<'_>, inv: &Inventory) -> Result<LaunchOu
         LaunchOutcome::OpenedSession(session_id)
     })
 }
+/// Effective launch directory: an explicit override wins over the
+/// profile's persisted `launch_cwd`.
 pub fn effective_launch_cwd(p: &Profile, directory: Option<&str>) -> Result<Option<PathBuf>> {
     match directory {
         Some(d) => Ok(Some(apply::resolve_dir(d)?)),
@@ -549,11 +661,40 @@ mod tests {
         let marker = ocstudio_marker(&metadata).unwrap().unwrap();
         assert_eq!(marker.profile, "lean");
         assert_eq!(marker.rules, vec![crate::Rule::new("skill", "*", "deny")]);
+        assert!(marker.applied_agent.is_none());
+        assert!(marker.previous_agent.is_none());
 
         let mut object = metadata_object(metadata).unwrap();
         object.remove("ocstudio");
         assert_eq!(object["other-client"]["keep"], true);
         assert!(metadata_object(Value::String("foreign".into())).is_err());
+    }
+
+    #[test]
+    fn profile_marker_reads_and_writes_agent_fields() {
+        let metadata = json!({
+            "ocstudio": {
+                "profile": "demo",
+                "rules": [],
+                "applied_agent": "ocstudio-demo",
+                "previous_agent": "build"
+            }
+        });
+        let marker = ocstudio_marker(&metadata).unwrap().unwrap();
+        assert_eq!(marker.profile, "demo");
+        assert!(marker.rules.is_empty());
+        assert_eq!(marker.applied_agent.as_deref(), Some("ocstudio-demo"));
+        assert_eq!(marker.previous_agent.as_deref(), Some("build"));
+
+        let profile = Profile::new("demo");
+        let value =
+            profile_marker_value_with_agent(&profile, &[], Some("ocstudio-demo"), Some("build"))
+                .unwrap();
+        assert_eq!(value["applied_agent"], "ocstudio-demo");
+        assert_eq!(value["previous_agent"], "build");
+        let plain = profile_marker_value(&profile, &[]).unwrap();
+        assert!(plain.get("applied_agent").is_none());
+        assert!(plain.get("previous_agent").is_none());
     }
     #[test]
     fn kv_pair_trims_key_and_keeps_value_verbatim() {

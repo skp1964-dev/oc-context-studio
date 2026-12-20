@@ -468,9 +468,29 @@ permissions:
 The deny-all / allow-selected pattern matches OpenCode's permission semantics
 (last-match-wins layers) and prevents rule collision between profiles.
 
-## 11. Session-scoped profile overlays (new in v0.1.1)
+## 11. Native profile agents and (experimental) session overlays
 
-### How they work
+### Native agent first
+
+The generated native agent is the primary profile application:
+
+- A new profile session (GUI **New session**, CLI `launch <profile>` or
+  `launch --profile NAME`) is created with `agent: profile.agent_id` and
+  `model: profile.model`. No profile permission rules are copied into the
+  session.
+- Resuming with a profile switches the session through
+  `POST /api/session/{id}/agent` (`workspace::set_session_agent`). The agent
+  carries the profile's model and permission rules.
+- `session.metadata.ocstudio` records `{profile, applied_at, rules}`. A native
+  agent application uses `rules: []` plus `applied_agent` and `previous_agent`;
+  `profile unapply` removes the marker/rules and restores the previous agent
+  only when the applied agent is still the session's current agent.
+
+### Experimental overlay: how it works
+
+The session permission overlay remains for preserving the current agent (for
+example plan/build) on an existing session. CLI `--overlay` and the GUI
+"Experimental: permission overlay" checkbox select it.
 
 OpenCode applies permissions in a last-match-wins layer:
 
@@ -489,7 +509,7 @@ PATCH /api/session/{id}  { permissions: Rule[], metadata: { ocstudio: {...} } }
 
 No restart, no config-dir switch, works in both terminal and Desktop.
 
-### Applying a profile to an existing session
+### Experimental overlay on an existing session
 
 1. `GET /api/session/{id}` → read `permissions` and `metadata`.
 2. `base = existing.permissions` minus `metadata.ocstudio.rules` (removes the
@@ -499,34 +519,33 @@ No restart, no config-dir switch, works in both terminal and Desktop.
 5. Re-read and verify.
 
 The marker tracks `{ profile: name, applied_at: timestamp, rules: [...] }`,
-allowing unapply to restore the exact previous state and idempotent re-apply.
+allowing unapply to remove exactly the rules ocstudio added and idempotent
+re-apply. Foreign rules/metadata are preserved.
 
-### Creating a new session with a profile
+### Native-agent new session (default)
 
 ```
 POST /api/session  {
   location: { directory },
   agent: profile.agent_id,
   model: profile.model,
-  permissions: overlay_rules(profile, known_servers),
-  metadata: { ocstudio: { profile, applied_at, rules } },
   title: ...
 }
 ```
 
 ### Limitations (documented in the UI)
 
-- **MCP servers still connect.** The overlay denies tools (`<server>_*`) but does
-  not prevent connection. Full isolation requires the runtime config + `--standalone`
-  (strict mode).
-- **Models, instruction files, AGENTS.md content are not per-session.** Only
-  skills and MCP tool access are gated.
+- **MCP servers still connect.** Agent permission rules and the overlay gate
+  tool access (`<server>_*`) but do not prevent connections. Full isolation
+  requires the opt-in runtime config + `--standalone` (strict mode).
+- **Shared instruction files/providers remain config-wide.** Switching to the
+  native profile agent changes the agent and its model; profile-specific
+  instructions/providers still need strict mode.
 - **Applies at the next step boundary,** not retroactively.
 
-This is acceptable because the dominant context costs are the skill catalog
-(~400 tokens per skill, 250+ skills unfiltered) and MCP tool definitions
-(100–1000s tokens per server). The overlay addresses both. Full isolation is
-opt-in for cases where every byte matters.
+The native agent covers the dominant context costs (the skill catalog and MCP
+tool access) without a shadow runtime. Full isolation is opt-in for cases
+where every byte and connection matters.
 
 ## 12. Project and session browsing
 
@@ -544,17 +563,21 @@ projects are hidden by default; archived entries and child sessions can be
 included. It allows the user to:
 
 1. **Resume** a session unchanged (deep link to Desktop, `--session` to terminal).
-2. **Apply** a profile to that session (overlay PATCH, preserving foreign rules).
-3. **Create** a session in the selected project with the profile applied.
-4. **Fork** a selected session and optionally apply a profile to its child.
+2. **Apply** a profile to that session: switch it to the profile agent by
+   default, or use the experimental permission overlay to keep the current
+   agent.
+3. **Create** a session in the selected project with the profile agent.
+4. **Fork** a selected session and optionally switch the child to a profile
+   agent (or the experimental overlay).
 5. **Strict launch** through the profile runtime and `--standalone`. When a
    profile has a model, the existing launch helper may prepare a model-bound
    session through `opencode api`; strict mode does not apply the shared-service
    overlay flow. It is not available for Desktop or existing sessions.
 
-Profile choice defaults to **None** (no overlay), giving a clean session-switch
-experience. Choosing a profile changes the primary action to apply-and-open or
-create-and-open. Changing target resets the profile selection. Busy sessions
+Profile choice defaults to **None**, giving a clean session-switch experience.
+Choosing a profile changes the primary action to switch-and-open or
+create-and-open. The overlay checkbox is available only when resuming with a
+profile. Changing target resets the profile selection. Busy sessions
 remain selectable, with a warning that changes take effect at the next step
 boundary. `/`, Up/Down, Enter and Esc control filter, selection, primary action
 and dialog closure. All API and launch operations stay off the render thread.

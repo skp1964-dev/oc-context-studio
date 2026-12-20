@@ -202,20 +202,31 @@ enum Cmd {
         #[arg(add = ArgValueCompleter::new(complete_profile))]
         name: String,
     },
-    /// Launch a saved profile or open an existing OpenCode session.
+    /// Open an existing session, switch its profile agent, or create a new
+    /// native-agent session from a profile.
     Launch {
-        /// Existing profile-first launch (keeps the legacy strict runtime behavior).
+        /// Profile for a new session (native agent). Add --strict for the legacy
+        /// isolated runtime.
         #[arg(add = ArgValueCompleter::new(complete_profile))]
         name: Option<String>,
         /// Open or update this existing session.
         #[arg(long)]
         session: Option<String>,
-        /// Apply this profile to --session before opening it.
+        /// Apply this profile to --session, or create a new session with this profile.
         #[arg(long, add = ArgValueCompleter::new(complete_profile))]
         profile: Option<String>,
-        /// Working directory for the legacy profile-first launch.
+        /// Working directory for a new profile session.
         #[arg(long, value_name = "DIR")]
         directory: Option<PathBuf>,
+        /// Experimental: with --session and --profile, apply the profile as
+        /// session permissions instead of switching to the profile agent
+        /// (preserves the current agent, e.g. plan/build).
+        #[arg(long)]
+        overlay: bool,
+        /// Use the legacy isolated runtime (--standalone) for a new profile
+        /// session. Requires a profile and no --session.
+        #[arg(long)]
+        strict: bool,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
         /// Open in OpenCode Desktop through its registered deep-link handler.
@@ -937,6 +948,8 @@ fn run() -> Result<()> {
             args,
             use_desktop,
             choose,
+            overlay,
+            strict,
         } => {
             if let Some(session_id) = session {
                 anyhow::ensure!(
@@ -947,6 +960,7 @@ fn run() -> Result<()> {
                     directory.is_none(),
                     "--directory is not used with --session"
                 );
+                anyhow::ensure!(!strict, "--strict is only for a new profile session");
                 let session = workspace::get_session(&session_id)?;
                 anyhow::ensure!(
                     session.directory.is_dir(),
@@ -956,11 +970,25 @@ fn run() -> Result<()> {
                 if let Some(profile_name) = profile_name {
                     let inventory = inv(Some(session.directory.clone()))?;
                     let selected_profile = profile::load(&profile_name)?;
-                    ops::apply_profile_to_session(&session.id, &selected_profile, &inventory)?;
-                    println!(
-                        "applied profile '{}' to session {}",
-                        selected_profile.name, session.id
-                    );
+                    if overlay {
+                        ops::apply_profile_to_session(&session.id, &selected_profile, &inventory)?;
+                        println!(
+                            "applied experimental profile overlay '{}' to session {}",
+                            selected_profile.name, session.id
+                        );
+                    } else {
+                        ops::apply_profile_agent_to_session(
+                            &session.id,
+                            &selected_profile,
+                            &inventory,
+                        )?;
+                        println!(
+                            "switched session {} to profile agent '{}'",
+                            session.id, selected_profile.name
+                        );
+                    }
+                } else {
+                    anyhow::ensure!(!overlay, "--overlay requires --profile and --session");
                 }
 
                 let target = if use_desktop {
@@ -979,15 +1007,17 @@ fn run() -> Result<()> {
                     }
                 }
             } else {
+                anyhow::ensure!(!overlay, "--overlay requires --session and --profile");
                 anyhow::ensure!(
-                    profile_name.is_none(),
-                    "--profile requires --session in this phase"
+                    !(name.is_some() && profile_name.is_some()),
+                    "provide either a positional profile or --profile, not both"
                 );
-                let name = name.context("provide a profile name or --session <id>")?;
+                let name = profile_name
+                    .or(name)
+                    .context("provide a profile name or --session <id>")?;
                 let i = inv(None)?;
                 let p = profile::load(&name)?;
                 ops::remember_profile_model(&p);
-                // The profile-first path retains the existing isolated runtime behavior.
                 let dir = directory
                     .as_deref()
                     .map(|d| d.to_str().context("--directory must be valid UTF-8"))
@@ -1000,19 +1030,62 @@ fn run() -> Result<()> {
                 } else {
                     apply::LaunchTarget::OpenCode
                 };
-                match target {
-                    apply::LaunchTarget::OpenCode => {
-                        apply::launch(&p, &i, &args, true, cwd.as_deref())?;
-                    }
-                    apply::LaunchTarget::OpenCodeDesktop => {
-                        if let Some(desktop_bin) = apply::opencode_desktop_bin() {
-                            apply::launch_in_desktop(&desktop_bin, &p, &i, &args, cwd.as_deref())?;
-                            println!("launched {} in OpenCode Desktop", p.name);
-                        } else {
-                            eprintln!(
-                                "warning: opencode-desktop not found, falling back to opencode"
-                            );
+                if strict {
+                    // Legacy explicit escape hatch: isolated runtime + terminal.
+                    match target {
+                        apply::LaunchTarget::OpenCode => {
                             apply::launch(&p, &i, &args, true, cwd.as_deref())?;
+                        }
+                        apply::LaunchTarget::OpenCodeDesktop => {
+                            if let Some(desktop_bin) = apply::opencode_desktop_bin() {
+                                apply::launch_in_desktop(
+                                    &desktop_bin,
+                                    &p,
+                                    &i,
+                                    &args,
+                                    cwd.as_deref(),
+                                )?;
+                                println!("launched {} in OpenCode Desktop", p.name);
+                            } else {
+                                eprintln!(
+                                    "warning: opencode-desktop not found, falling back to opencode"
+                                );
+                                apply::launch(&p, &i, &args, true, cwd.as_deref())?;
+                            }
+                        }
+                    }
+                } else {
+                    // Native-agent session through the shared OpenCode service.
+                    anyhow::ensure!(
+                        !args.iter().any(|arg| matches!(
+                            arg.as_str(),
+                            "--session" | "-s" | "--continue" | "-c"
+                        ) || arg.starts_with("--session=")),
+                        "session-selection arguments require --session <id> or --strict"
+                    );
+                    let cwd = match cwd {
+                        Some(cwd) => cwd,
+                        None => std::env::current_dir().context("current directory")?,
+                    };
+                    apply::write_agent(&p, &i)?;
+                    let created = workspace::create_session(
+                        &cwd,
+                        Some(&p.agent_id()),
+                        p.model.as_deref(),
+                        &[],
+                        serde_json::json!({}),
+                        Some(&format!("{} (profile)", p.name)),
+                    )
+                    .context(
+                        "could not create a native session; start the OpenCode service or pass --strict",
+                    )?;
+                    match target {
+                        apply::LaunchTarget::OpenCode => {
+                            apply::open_session_in_terminal(&created.id, &cwd, &args)?;
+                        }
+                        apply::LaunchTarget::OpenCodeDesktop => {
+                            apply::open_session_in_desktop(&created.id)?;
+                            println!("opened session {} in OpenCode Desktop", created.id);
                         }
                     }
                 }

@@ -3,6 +3,14 @@
 Status: finalized 2026-12-16 · Scope: ocstudio 0.1.x working tree · Owner: build agent
 Read first: AGENTS.md, docs/DESIGN.md, docs/USERGUIDE+TUTORIAL.md
 
+> **P1 revision (2026-12-20):** the native profile agent is now the default
+> application (`ProfileMode::Agent`): new sessions use the agent only, and
+> resume switches the session via `POST /api/session/{id}/agent`. The session
+> permission overlay is experimental/explicit (`--overlay` or the GUI
+> checkbox), kept for preserving plan/build. Strict runtime is opt-in
+> (`--strict`). `design-revision/P1-DECISIONS.md` and AGENTS invariants 11-12
+> supersede the overlay-first wording below.
+
 ## 0. Why the design changed
 
 The product objective is: define a set of profiles (skills, MCP, settings that
@@ -42,13 +50,16 @@ mechanism this plan adopts.
 
 ## 1. Locked decisions
 
-1. **Primary mechanism:** session-scoped permission overlay, applied through the
-   OpenCode HTTP API. The runtime config directory remains for terminal "strict"
-   mode only.
-2. **Apply in place:** applying a profile to an existing session patches that
-   session (no fork). Fork stays an advanced option for *new* sessions.
-3. **Default launch:** overlay path for both targets. Terminal strict mode is
-   opt-in (`--strict` / a GUI checkbox).
+1. **Primary mechanism:** the generated native profile agent, selected when a
+   session is created or switched. The session-scoped permission overlay is an
+   experimental explicit option for preserving the current agent; the runtime
+   config directory remains for opt-in strict mode only.
+2. **Apply in place:** applying a profile to an existing session switches its
+   agent (no fork) by default; `--overlay` patches session permissions instead.
+   Fork stays an advanced option for *new* sessions.
+3. **Default launch:** native agent for both targets. Strict mode is opt-in
+   (`--strict` / a GUI checkbox); the overlay is explicit (`--overlay` / a GUI
+   checkbox).
 4. **Rule generation fix:** replace the broad `*_*` MCP deny with per-server
    denies (`<server>_*`). The broad pattern also hides non-MCP tools whose names
    contain an underscore (`generate_image`, `session_search`, ...).
@@ -57,20 +68,21 @@ mechanism this plan adopts.
 
 ## 2. What a profile can and cannot do (honest limits)
 
-| Effect | Session overlay | Runtime config (strict) |
-| --- | --- | --- |
-| Hide unselected skills from the prompt | yes | yes |
-| Hide unselected MCP tool schemas and instructions | yes | yes |
-| Avoid connecting unselected MCP servers | no | yes |
-| Profile instruction files / AGENTS content | no (see 9) | yes |
-| Apply to a session already open | yes | no |
-| Work in Desktop without restarting its server | yes | no |
-| Survive resume of the session | yes (persisted row) | no |
-| Set the model | new sessions only | yes |
-| Keep the session's agent (plan/build) | yes | n/a |
+| Effect | Native agent switch | Session overlay (experimental) | Runtime config (strict) |
+| --- | --- | --- | --- |
+| Hide unselected skills from the prompt | yes | yes | yes |
+| Hide unselected MCP tool schemas and instructions | yes | yes | yes |
+| Avoid connecting unselected MCP servers | no | no | yes |
+| Profile instruction files / AGENTS content | no (see 9) | no (see 9) | yes |
+| Apply to a session already open | yes | yes | no |
+| Work in Desktop without restarting its server | yes | yes | no |
+| Survive resume of the session | yes (agent persisted) | yes (rules persisted) | no |
+| Set the model | yes (new / agent switch) | no | yes |
+| Keep the session's agent (plan/build) | no | yes | n/a |
 
-The overlay covers the dominant context costs (skill catalog, MCP tool schemas).
-The UI must say so; do not advertise "zero MCP cost" in overlay mode.
+The native agent and the overlay both cover the dominant context costs (skill
+catalog, MCP tool schemas). The UI must say so; do not advertise "zero MCP
+cost". Full isolation is strict mode.
 
 ## 3. Profile overlay specification
 
@@ -252,16 +264,17 @@ Keep the existing `OCSTUDIO_HOME`/profile plumbing untouched.
 ```
 ocstudio-cli projects [--all] [--json]
 ocstudio-cli sessions [--project ID] [--cwd DIR] [--limit N] [--all] [--children] [--json]
-ocstudio-cli launch PROFILE [--directory DIR] [-- OPENCODE ARGS...]
-ocstudio-cli launch --session ID [--profile NAME] [--use-desktop] [--choose]
+ocstudio-cli launch [PROFILE] [--profile NAME] [--directory DIR] [--strict] [--use-desktop] [--choose] [-- OPENCODE ARGS...]
+ocstudio-cli launch --session ID [--profile NAME] [--overlay] [--use-desktop] [--choose]
 ocstudio-cli profile unapply --session ID
 ```
 
 * Human output by default, `--json` mirrors the structs (repo style).
-* `ocstudio-cli launch PROFILE` keeps the existing profile-first runtime behavior.
-* `--profile` with an existing session applies the permission overlay before
-  opening it in the terminal or Desktop. New/fork and strict-mode flows are in the
-  GUI launcher.
+* `ocstudio-cli launch PROFILE` (or `launch --profile NAME` without `--session`)
+  creates a new native-agent session through the shared service.
+* `--profile` with an existing session switches it to the profile agent before
+  opening it. `--overlay` applies session permissions instead (experimental).
+  `--strict` on a new session keeps the legacy isolated runtime.
 * Errors: missing session directory and unavailable OpenCode service are
   reported without writing session data.
 
@@ -400,15 +413,19 @@ End-to-end acceptance (manual, documented in the PR):
 1. `ocstudio-cli projects` lists projects, newest active first.
 2. `ocstudio-cli sessions --project <id>` lists root sessions only.
 3. With a Desktop/terminal session open: `ocstudio-cli launch --session <id> --profile lean`.
-4. Verify the row: `opencode api GET /api/session/<id>` shows the overlay rules
-   and the `ocstudio` marker.
+4. Verify the row: `opencode api GET /api/session/<id>` shows the profile agent,
+   `metadata.ocstudio.profile`, `applied_agent` and `previous_agent` (rules are
+   empty). For the experimental path, add `--overlay` and verify the permission
+   rules plus marker instead.
 5. Verify the context: `GET /api/experimental/session/<id>/context/raw` (see
    script below) shows only the profile's skills and no unselected MCP tool
    definitions. If the endpoint needs an epoch, send one cheap message and re-run.
-6. `ocstudio-cli profile unapply --session <id>` restores the previous rules; context/raw
-   shows the full catalog again.
+6. `ocstudio-cli profile unapply --session <id>` restores the previous agent for
+   a native application, or removes the overlay rules; context/raw shows the
+   full catalog again.
 7. `ocstudio-cli launch --session <id>` (no profile) opens the session unchanged.
-8. New session with profile: appears in Desktop, carries the rules + marker.
+8. New session with profile: appears in Desktop, carries the profile agent and
+   no overlay marker.
 9. Desktop not running: deep link starts it and opens the session.
 10. Missing directory: clean error, no partial write.
 
@@ -416,7 +433,10 @@ Regression per AGENTS.md:
 `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
 `cargo test`, `cargo build --release`, `ocstudio-cli scan`, `ocstudio-cli doctor`,
 `ocstudio-cli profile new demo --preset lean`, `ocstudio-cli budget demo`, `ocstudio-cli apply demo`,
-`ocstudio-cli launch demo -- --help`, `ocstudio-cli revert demo`, GUI launch + screenshot.
+`ocstudio-cli launch --session <id> --profile demo`, `... --overlay`,
+`ocstudio-cli launch demo --strict -- --help`, `ocstudio-cli revert demo`,
+`scripts/agent-contract.sh target/release/ocstudio-cli /usr/share/opencode-dev/opencode-cli dev-1500`,
+GUI launch + screenshot.
 
 Verification helper (phase 1, keep as a test fixture):
 ```sh
