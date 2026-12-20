@@ -149,10 +149,30 @@
    re-run the failed job. No partial package state; registry still 404.
    Post-publish follow-up: consider npm **trusted publishing (OIDC)** —
    npm's recommended CI path, token-free.
+9. **Bypass token accepted, E404 on PUT — token package scope.** Rerun
+   of 50586052344 (06:01Z) with the new bypass-2FA secret (updated
+   13:55 SGT): provenance signed again (sigstore logIndex 4504708953)
+    and the E403 2FA wall is gone — the bypass checkbox worked — but the
+    registry answered `404 Not Found - PUT /ocstudio-plugin`. The name
+    is free (registry GET 404). A granular token acts only on packages
+    it can see, so E404 on a *new* package points at the token's
+    "Packages and scopes" setup: either "Select Packages" is not
+    **All Packages** (a name-scoped selection cannot include a package
+    that does not exist on npm yet, and the registry hides it as 404),
+    or the Permissions dropdown is not **Read and write (publish and
+    stage)** — npm docs: that option "lets the token publish new
+    package versions directly to the registry"; stage-only cannot.
+    Fix:
+    regenerate with Permissions "Read and write (publish and stage)",
+    Select Packages "All packages", bypass 2FA checked; update the
+    secret; re-run the failed job.
 
 ## Owner actions remaining
 
-1. **Regenerate the npm token with bypass 2FA** (item 8). On npmjs.com:
+1. **Regenerate the npm token: bypass 2FA + All packages** (items 8-9).
+   The 13:55 token passed the 2FA check but the registry still rejected
+   the publish (E404) — the token's Packages-and-scopes settings do not
+   cover a brand-new package name. On npmjs.com:
    profile picture → Access Tokens → Generate New Token; name e.g.
    `oc-context-studio-ci`; **check "Bypass two-factor authentication"**;
    Permissions "Read and write (publish and stage)"; Select Packages:
