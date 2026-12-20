@@ -589,13 +589,19 @@ gh workflow run publish-npm.yml -R skp1964-dev/oc-context-studio
 gh run watch
 ```
 
-Both paths need the `NODE_AUTH_TOKEN` repository secret holding an npm
-token that satisfies the account's 2FA-for-publish rule — the classic
-**Automation** type is the one that works from CI (the fine-grained token
-tried on 2026-12-20 failed with EOTP). A local `npm publish` is an
-interactive-terminal fallback only; CI publishes carry provenance, local
-ones do not. Full procedure: [PACKAGING.md](PACKAGING.md), the npm
-package section.
+Both paths need the `NODE_AUTH_TOKEN` repository secret: a **granular**
+npm token (created on npmjs.com — the classic Automation type no longer
+exists) with **"Bypass two-factor authentication" checked**, Read-and-write
+permission and All-packages scope, because the account enforces 2FA for
+publish. CI publishes also require `plugins/ocstudio/package.json` to
+carry a `repository` field matching the GitHub repo — npm's provenance
+check rejects a missing or mismatching one with E422. If the first
+publish of a new package name fails with a transient E404, re-run the
+job after a few minutes before changing the token. A local `npm publish`
+is an interactive-terminal fallback only; CI publishes carry provenance,
+local ones do not. Full procedure and the 2026-12-20 troubleshooting
+log: [PACKAGING.md](PACKAGING.md) (npm package section) and
+`docs/design-revision/PUBLISH-PREP.md`.
 
 ## 7. CLI reference
 

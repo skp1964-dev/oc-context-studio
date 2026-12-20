@@ -137,17 +137,40 @@ Two publish paths:
    gh run watch
    ```
 
-Auth: the npm account enforces 2FA for publish. The `NODE_AUTH_TOKEN`
-repository secret must hold a token that satisfies that rule: the classic
-**Automation** token type is the one that works from CI (it bypasses
-2FA-for-publish; the fine-grained token tried on 2026-12-20 failed with
-EOTP in CI). If the account enables "disallow bypassing through automation
-tokens", no token bypasses — CI publish then requires that setting to be
-turned off. The token lives only in the repository secret, never in chat,
-logs or commits. A local `npm publish --access public` from
-`plugins/ocstudio` works only as an interactive-terminal fallback — the
-npm CLI's browser-auth flow does not complete from a non-interactive shell
-(EOTP), and local publishes carry no provenance (that needs CI/OIDC).
+Auth: the npm account enforces 2FA for publish, and npm no longer offers
+the classic **Automation** token type (removed 2026; granular tokens are
+the replacement and can only be created on npmjs.com, not via CLI). The
+`NODE_AUTH_TOKEN` repository secret must hold a **granular** token with:
+
+- **"Bypass two-factor authentication" checked** — without it the CI
+  publish fails with EOTP;
+- Permissions **Read and write**;
+- Packages and scopes: **All packages** — npm does not allow scoping a
+  granular token to a package name that does not exist on npm yet.
+
+This exact combination is verified working for the 0.1.1 publish
+(2026-12-20). If the account enables "disallow bypassing through
+automation tokens", no bypass token works — that setting must be off.
+The token lives only in the repository secret, never in chat, logs or
+commits.
+
+Provenance: CI publishes with `--provenance`, and npm then validates the
+tarball against the signed provenance statement — including that
+`package.json`'s `repository.url` matches the GitHub repository the
+workflow ran from. A missing or stale `repository` field fails the
+publish with **E422** ("expected to match ... from provenance"). Keep
+`plugins/ocstudio/package.json`'s `repository` field in sync with the
+GitHub repo (monorepo subpackage via the `directory` key).
+
+Registry hiccups: the first publish of a brand-new package name can fail
+with **E404** even with a perfectly valid token (observed 2026-12-20:
+the same secret authenticated fine on a rerun 27 minutes later). Wait a
+few minutes and re-run the failed job before touching the token.
+
+A local `npm publish --access public` from `plugins/ocstudio` works only
+as an interactive-terminal fallback — the npm CLI's browser-auth flow
+does not complete from a non-interactive shell (EOTP), and local
+publishes carry no provenance (that needs CI/OIDC).
 
 ## Versioning
 
@@ -196,6 +219,21 @@ gh run watch
 
 `--verify-tag` in the publish step means the tag must already exist; the
 workflow never creates tags.
+
+If the tag-driven build itself needs a fix (e.g. packaging metadata that
+must land inside the release tarball) and the version was **never
+published to npm**, move the tag to the fixed commit and re-push — the
+run checks out the tag, so everything rebuilds from the new commit (the
+GitHub-release step is idempotent; the npm step retries):
+
+```sh
+git tag -f -a v0.1.1 -m "v0.1.1 (re-pointed)" <fixed-commit>
+git push origin :refs/tags/v0.1.1   # delete + push reliably re-triggers
+git push origin v0.1.1
+```
+
+Never do this once the version exists on npm — npm versions are
+immutable; bump the version instead.
 
 For an npm-only publish without a tag (pre-release, retry), use
 `publish-npm.yml` instead — see the npm package section above.
