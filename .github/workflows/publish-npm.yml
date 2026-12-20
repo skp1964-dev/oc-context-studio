@@ -1,0 +1,65 @@
+name: Publish npm package
+
+# Manual, branch-based publish of the plugin package (no tag required).
+# Use for pre-releases, retries, or testing the CI publish path. The
+# tag-driven Release workflow (release.yml) publishes the same package
+# as part of a v* release. Versions already on npm are skipped, so
+# re-runs are safe.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write  # npm provenance attestation
+
+concurrency:
+  group: publish-npm
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish ocstudio-plugin to npm
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+
+      - name: Verify versions agree
+        run: |
+          set -euo pipefail
+          PKG_VERSION=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' plugins/ocstudio/package.json | head -1)
+          CARGO_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          DEB_VERSION=$(sed -n 's/^[^(]*(\([^)]*\)).*/\1/p' debian/changelog | head -1)
+          test -n "$PKG_VERSION" || {
+            echo "could not read plugin package version from plugins/ocstudio/package.json" >&2; exit 1; }
+          test "$PKG_VERSION" = "$CARGO_VERSION" || {
+            echo "plugin package version $PKG_VERSION does not match Cargo version $CARGO_VERSION" >&2; exit 1; }
+          test "$PKG_VERSION" = "$DEB_VERSION" || {
+            echo "plugin package version $PKG_VERSION does not match debian/changelog $DEB_VERSION" >&2; exit 1; }
+          echo "plugin package version $PKG_VERSION agrees across all three files"
+
+      - name: Publish plugin package to npm
+        working-directory: plugins/ocstudio
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "::error::NODE_AUTH_TOKEN repository secret is not set; add the npm fine-grained token first" >&2
+            exit 1
+          fi
+          PKG_NAME=$(node -p "require('./package.json').name")
+          VERSION=$(node -p "require('./package.json').version")
+          if npm view "$PKG_NAME@$VERSION" version >/dev/null 2>&1; then
+            echo "$PKG_NAME@$VERSION is already on npm; nothing to do"
+            exit 0
+          fi
+          npm publish --access public --provenance
+          echo "published $PKG_NAME@$VERSION with provenance"

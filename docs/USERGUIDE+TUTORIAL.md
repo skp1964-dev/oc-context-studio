@@ -572,6 +572,30 @@ The add command writes the native config disabled by default; `mcp enable` lets
 normal OpenCode sessions connect to it. Prefer the plugin package; this server
 is compatibility-only.
 
+### Publishing the plugin package (maintainers)
+
+The package publishes to npm as **`ocstudio-plugin`** (its version tracks the
+app version). Publishing runs from CI:
+
+- **Tagged release:** the Release workflow (`.github/workflows/release.yml`)
+  publishes `plugins/ocstudio` after the release assets; the tag, Cargo,
+  changelog and package.json versions must agree.
+- **Manual, no tag:** dispatch the "Publish npm package" workflow
+  (`.github/workflows/publish-npm.yml`) to publish from a branch — used for
+  pre-releases and retries; versions already on npm are skipped.
+
+```sh
+gh workflow run publish-npm.yml -R skp1964-dev/oc-context-studio
+gh run watch
+```
+
+Both paths need the `NODE_AUTH_TOKEN` repository secret (an npm fine-grained
+token with package write permission). The npm account enforces 2FA, so a
+local `npm publish` is an interactive-terminal fallback only — from a
+non-interactive shell it fails with EOTP. CI publishes carry provenance;
+local ones do not. Full procedure: [PACKAGING.md](PACKAGING.md), the npm
+package section.
+
 ## 7. CLI reference
 
 ```

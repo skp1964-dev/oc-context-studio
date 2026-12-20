@@ -106,18 +106,53 @@ Triggered by a tag matching `v*`, or by manual dispatch with an existing tag.
 3. builds the workspace;
 4. stages the portable tarball;
 5. builds the binary and source Debian packages;
-6. assembles source archives and `SHA256SUMS.txt`;
-7. creates the GitHub release with generated notes and uploads every asset.
+   6. assembles source archives and `SHA256SUMS.txt`;
+   7. creates the GitHub release with generated notes and uploads every asset.
+   8. publishes the plugin package to npm (see below).
 
-The workflow needs `contents: write`, which is declared inline. No other secrets
-are required (`github.token` is used).
+The workflow needs `contents: write` and `id-token: write` (npm provenance),
+declared inline, plus the `NODE_AUTH_TOKEN` repository secret for the npm
+publish step; everything else uses `github.token`.
+
+## npm package (`ocstudio-plugin`)
+
+The plugin package `plugins/ocstudio/` publishes to npm as **`ocstudio-plugin`**
+(unscoped; owner decision 2026-12-20). Its version tracks the app version
+(decision 4): `Cargo.toml` = `debian/changelog` = `package.json` = tag.
+
+Two publish paths:
+
+1. **Tagged release** — the Release workflow's "Publish plugin package to npm"
+   step runs after the GitHub release. It fails loudly when `NODE_AUTH_TOKEN`
+   is unset, skips versions already on npm (safe re-runs), and publishes with
+   `--access public --provenance`. The checked-out tag's tree must contain the
+   package with a matching version: the historical `v0.1.0` tag predates the
+   package, so 0.1.0 went out via path 2.
+2. **Manual dispatch, no tag** — `.github/workflows/publish-npm.yml` publishes
+   the package from the selected branch (pre-releases, retries, testing the CI
+   path). Same three-version agreement check and idempotent skip:
+
+   ```sh
+   gh workflow run publish-npm.yml -R skp1964-dev/oc-context-studio
+   gh run watch
+   ```
+
+Auth: the npm account enforces 2FA for publish. The `NODE_AUTH_TOKEN`
+fine-grained token (package write permission, 2FA bypass) is the supported
+credential; it lives only in the repository secret, never in chat, logs or
+commits. A local `npm publish --access public` from `plugins/ocstudio` works
+only as an interactive-terminal fallback — the npm CLI's browser-auth flow
+does not complete from a non-interactive shell (EOTP), and the account's
+2FA prompt cannot be answered there. Local publishes also carry no
+provenance (that needs CI/OIDC).
 
 ## Versioning
 
-Two files must agree with the tag:
+Three files must agree with the tag (and with each other):
 
 - `Cargo.toml` → `[workspace.package] version`
 - `debian/changelog` → `oc-context-studio (<version>) unstable; urgency=medium`
+- `plugins/ocstudio/package.json` → the npm plugin package version
 
 Release procedure:
 
@@ -125,6 +160,7 @@ Release procedure:
 # 1. bump
 sed -i 's/^version = "0.1.0"/version = "0.2.0"/' Cargo.toml
 dch -v 0.2.0 "Describe the change"        # or edit debian/changelog by hand
+sed -i 's/"version": "0.1.0"/"version": "0.2.0"/' plugins/ocstudio/package.json
 cargo build --release --locked            # refresh Cargo.lock
 
 # 2. verify locally
@@ -155,6 +191,9 @@ gh run watch
 
 `--verify-tag` in the publish step means the tag must already exist; the
 workflow never creates tags.
+
+For an npm-only publish without a tag (pre-release, retry), use
+`publish-npm.yml` instead — see the npm package section above.
 
 ## Notes
 

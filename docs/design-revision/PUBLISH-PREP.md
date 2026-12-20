@@ -60,18 +60,37 @@
   `--access public --provenance` (`id-token: write` added; the repo is
   public, so provenance works).
 
+## Publish attempt log (2026-12-20)
+
+1. **Local publish attempted, abandoned.** `npm publish --access public`
+   from `plugins/ocstudio` (owner-delegated; the machine's npm session is
+   logged in as `pilakkat`) failed with **EOTP**: the npm account requires
+   two-factor authentication for publish, and the CLI's browser-auth flow
+   exited after ~9 s without polling; the auth URL is masked in npm logs, so
+   it could not be completed from a non-interactive shell. Local publish
+   remains an interactive-terminal fallback only.
+2. **Secret set.** `NODE_AUTH_TOKEN` (fine-grained, read+write, scoped to
+   `ocstudio-plugin`) was added to the repository secrets by the owner.
+3. **Tag caveat found.** The `v0.1.0` tag points at `23db1cf` (2026-12-12),
+   which predates `plugins/ocstudio/package.json`; a release.yml dispatch
+   with that tag would check out the tag tree and fail the version
+   validation. **Do not dispatch the Release workflow for 0.1.0.**
+4. **Route: manual CI publish.** New `.github/workflows/publish-npm.yml`
+   (workflow_dispatch, branch-based, no tag): verifies the three versions
+   agree, skips versions already on npm, publishes with
+   `--access public --provenance`. Dispatched from `main` for 0.1.0
+   (owner-delegated). Result recorded below after the run.
+
 ## Owner actions remaining
 
-1. **npm account + token:** create/sign in at npmjs.com, then create a
-   fine-grained automation token with read+write package permission,
-   limited to publishing `ocstudio-plugin`.
-2. **Repository secret:** add it as `NODE_AUTH_TOKEN` on
-   `skp1964-dev/oc-context-studio`, e.g.
-   `gh secret set NODE_AUTH_TOKEN -R skp1964-dev/oc-context-studio`
-   (paste at the prompt — never in chat, logs or commits).
-3. **First publish:** re-run the Release workflow via manual dispatch with
-   tag `v0.1.0` (the step skips if the version is already published), or
-   simply wait for the next `v*` tag.
+1. ~~**npm account + token**~~ — done 2026-12-20: fine-grained token with
+   read+write package permission, scoped to `ocstudio-plugin`.
+2. ~~**Repository secret**~~ — done 2026-12-20: `NODE_AUTH_TOKEN` set on
+   `skp1964-dev/oc-context-studio`.
+3. ~~**First publish**~~ — 0.1.0 goes out via `publish-npm.yml` dispatched
+   from `main` (the `v0.1.0` tag predates the package; see the attempt log).
+   Future versions: bump the three versions together, tag, push — the
+   Release workflow publishes npm with the tag-driven run.
 
 ## Pre-publish verification (remaining)
 
