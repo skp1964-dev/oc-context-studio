@@ -105,10 +105,32 @@
    outright. The secret is unchanged since 04:11:43Z, and the same token
    *authenticated* before the disable (attempt 4: EOTP, provenance signed
    to sigstore). The only account-side change in between was the 2FA
-   disable, so disabling 2FA appears to have invalidated the existing
-   token (npm docs could not be consulted — the search endpoint returned
-   402). No partial package state; registry still 404. A **new** token
-   plus secret update is required, then re-run the failed job.
+   disable, so the first suspicion was that the disable invalidated the
+   token. **That diagnosis was wrong** (see item 6): the token was never
+   the problem. No partial package state; registry still 404.
+6. **Rerun with a fresh token failed identically → root cause found.**
+   The owner created a new fine-grained token (npm no longer offers the
+   classic Automation type) and updated the secret 13:14 SGT. The rerun
+   (run 50582710649 attempt 2, 13:24 SGT) failed with the *same*
+   ENEEDAUTH — two different tokens rejected the same way meant the
+   wiring, not the token. Comparison of the two workflows:
+   `publish-npm.yml` uses `actions/setup-node` with `registry-url`, which
+   writes `//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}` into
+   `.npmrc`; **npm does not read `NODE_AUTH_TOKEN` itself**, and
+   `release.yml`'s npm step only exported the variable. The tag-driven
+   run therefore never sent any credential — ENEEDAUTH regardless of
+   which token was in the secret. (This also retroactively explains why
+   only the `publish-npm.yml` dispatch ever authenticated: its EOTP was
+   the genuine 2FA-for-publish rule, satisfied by the owner's 2FA
+   disable.)
+7. **Fix + re-cut.** `0b9d695` ("ci: wire NODE_AUTH_TOKEN into .npmrc for
+   the tag-driven npm publish") writes a temporary `.npmrc` in the step
+   and passes it via `--userconfig`; stale "Automation token" error
+   strings refreshed in both workflows. The `v0.1.1` tag was re-pointed
+   at `0b9d695` (force-push; it previously pointed at the bump `f34e5f4`,
+   which is still on `main`), triggering run **50586052344** (05:28Z).
+   Expected: green release (assets clobbered, idempotent) and the first
+   real npm publish attempt with correct auth wiring.
 
 ## Owner actions remaining
 
@@ -120,13 +142,12 @@
    name-scoped selection was not possible at creation time). If 2FA is
    re-enabled later, re-check the token's 2FA requirement setting and the
    account's automation-bypass rules before the next tag.
-2. **Re-run the v0.1.1 publish.** `gh run rerun 50582710649 -R
-   skp1964-dev/oc-context-studio --failed` (idempotent: the GitHub
-   release step clobbers, the npm step skips versions already on npm;
-   ~7 min with warm cache). Then verify `npm view ocstudio-plugin`
-   (expect 0.1.1) and the provenance on the package access page. The
-   plugin package ships in 0.1.1, so the `v0.1.0` dispatch caveat
-   (item 3) no longer applies to it.
+2. ~~Re-run the v0.1.1 publish~~ — superseded: the workflow fix required
+   a new tag commit, so `v0.1.1` was re-pointed at `0b9d695` and run
+   50586052344 replaced the rerun path. Verify afterwards with
+   `npm view ocstudio-plugin` (expect 0.1.1) and the provenance on the
+   package access page. The plugin package ships in 0.1.1, so the
+   `v0.1.0` dispatch caveat (item 3) no longer applies to it.
 3. **Future versions.** Bump the three versions together, tag, push — the
    Release workflow publishes npm with the tag-driven run (same secret).
 
