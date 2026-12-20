@@ -1,6 +1,6 @@
 # OpenCode compatibility matrix (oc-context-studio)
 
-> Dated snapshot: **2026-12-19**. Static counts and version facts below are
+> Dated snapshot: **2026-12-20**. Static counts and version facts below are
 > evidence for design decisions, not specifications. Re-verify before acting
 > (see `AGENTS.md` handover). Sources: local binary/CLI probes on this machine,
 > `~/.config/opencode/opencode.jsonc`, and the official V2 plugin docs at
@@ -108,6 +108,18 @@ other auto-loaded plugins in `~/.config/opencode/plugins/` (`graphify.js`,
   (roots, explicit sources, catalogs, MCP skills such as `<server>:<skill>` and
   embedded skills whose path is `skill://...`). The plugin's `snapshot` RPC
   returns both effective tools and skills in one call.
+- `ctx.model.list()` returns model metadata (provider/id/name and
+  `limit.context`/`limit.output`). The versioned snapshot RPC now returns
+  `{version: 1, tools, skills, models}`; the CLI caches models in the native
+  snapshot (version 4) and uses them for budget/doctor hints, `--window auto`
+  and `compare`.
+- `POST /api/session/:id/agent` switches a session to a profile agent; the
+  session marker records `applied_agent`/`previous_agent` and unapply restores
+  the previous agent. `scripts/agent-contract.sh` verifies this.
+- `GET /api/experimental/session/:id/context/usage` returns prompt
+  source (`live`/`estimated`), system/tool-definition parts, bucket breakdown
+  (including Code Mode/skills/MCP), window/limits, cache and step usage. Both
+  dev-1500 and stable v2.6.4 respond; `ocstudio-cli compare` consumes it.
 - `ctx.tool.list()` exposes each tool's description and input schema. The
   plugin reports `description_chars`/`input_chars`, and native namespace
   groups use `chars/4` (floor 120) as a rough description+schema token cost.
@@ -129,9 +141,10 @@ other auto-loaded plugins in `~/.config/opencode/plugins/` (`graphify.js`,
   CLI reports `opencode v2.6.4`, the desktop reports
   `opencode-rune 2.6.4 (stable)` and contains contract `1.22` strings, the
   `plugin` manager has the same subcommands, the package loads with
-  `features: server,rpc,gui`, and RPC `listProfiles` answers. The same is true
-  on dev-1500. `scripts/plugin-contract.sh <opencode-bin> [expected-version]`
-  documents and automates this probe.
+  `features: server,rpc,gui`, RPC `listProfiles` answers, and the versioned
+  snapshot/agent/context probes pass. The same is true on dev-1500.
+  `scripts/plugin-contract.sh`, `scripts/agent-contract.sh` and
+  `scripts/context-contract.sh` automate these probes.
 
 ## 5. Local OpenCode state (snapshot 2026-12-19)
 
@@ -152,6 +165,10 @@ other auto-loaded plugins in `~/.config/opencode/plugins/` (`graphify.js`,
     with the consolidated package (the GUI manifest now targets 1.22 and points
     at the package-local `@opencode/plugin` schema).
   - `plugin-state.json` still records `/usr/bin/ocs` as `ocs_bin`.
+  - The legacy studio library contains only the deprecated `ocstudio` self MCP;
+    after P1 it is not loaded. `library project` skips it and clears it from the
+    live legacy catalog after a backup; the global config's enabled `ocstudio`
+    entry is untouched and still flagged by `doctor`.
 
 ## 6. Compatibility matrix
 
@@ -166,6 +183,11 @@ other auto-loaded plugins in `~/.config/opencode/plugins/` (`graphify.js`,
 | App/client MCP servers | Present with desktop | `opencode_console` = 25 tools, not in config | `scan --native` + plugin RPC `snapshot` merge namespace groups into a cached native snapshot; ordinary scans/apply/launch read the cache |
 | Policies / Console hard bounds | Documented | Present (no local `policies` key today) | Local `policies` + `experimental.policies` parsed and marked `policy_denied`; Console delivery not visible locally |
 | Explicit `skills` sources, MCP skills, autoinvoke | V2 documented | Supported natively | Explicit paths scanned, URLs warned; native snapshot covers MCP/catalog/embedded skills; advertised/autoinvoke budget applied |
+| Session agent switch / markers | Confirmed by agent contract | Confirmed by agent contract | Native agent is the default profile application; overlay is explicit/experimental; unapply restores the previous agent |
+| Native context usage / comparison | Confirmed (experimental endpoint) | Confirmed (experimental endpoint) | `compare` reports window, prompt system/tools, buckets, usage/cache and delta; failures are errors |
+| Native model metadata | Confirmed via plugin snapshot | Confirmed via plugin snapshot | `scan --native` caches limits; `budget`/`doctor` hint; `profile set --window auto` adopts |
+| Native-first skill/MCP onboarding | Channel-independent filesystem/config behavior | Channel-independent | Skills → native root; MCP → `config_edit`, disabled by default; legacy `library project` migrates with backups |
+| Agent schema / policy behavior | Confirmed by agent contract | Confirmed by agent contract | Generated agent permissions include skill/autoinvoke/policy/subagent/server rules; policy-denied skills absent |
 
 ## 7. Open probes (before/while implementing P0)
 
@@ -192,9 +214,12 @@ other auto-loaded plugins in `~/.config/opencode/plugins/` (`graphify.js`,
   `mcp.<name>` entries (legacy), marking the latter `legacy` and warning in
   `doctor`. Both shapes normalise into the same inventory `Server` rows.
 - ocstudio never rewrites the user's global MCP configuration implicitly.
-  Migration is a user/native action: move `mcp.<name>` entries under
+  Explicit onboarding, `mcp enable/disable/remove`, `library project` and
+  compatibility `mcp export` write `mcp.servers` through the validated,
+  backed-up `config_edit` path. Migration is still a user/native action for
+  legacy direct entries: move `mcp.<name>` entries under
   `mcp.servers.<name>` (V2 shape) with `disabled` where appropriate.
-- Managed MCP exports already write the `mcp.servers` shape through the
+- Native onboarding writes the `mcp.servers` shape through the
   comment-preserving `config_edit` path.
 - Keep the legacy fixtures/tests until the user's config has no direct `mcp*`
   entries; the doctor warning is the signal to migrate.
