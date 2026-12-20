@@ -17,6 +17,6 @@
     "README.md"
   ],
   "dependencies": {
-    "@opencode/plugin": "latest"
+    "@opencode/plugin": "^2.6"
   }
 }

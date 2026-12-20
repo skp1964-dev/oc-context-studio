@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: write
+  id-token: write  # npm provenance attestation for the plugin package
 
 concurrency:
   group: release-${{ inputs.tag || github.ref_name }}
@@ -55,6 +56,11 @@ jobs:
             echo "tag $TAG does not match Cargo version $CARGO_VERSION" >&2; exit 1; }
           test "$VERSION" = "$DEB_VERSION" || {
             echo "tag $TAG does not match debian/changelog $DEB_VERSION" >&2; exit 1; }
+          PLUGIN_VERSION=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' plugins/ocstudio/package.json | head -1)
+          test -n "$PLUGIN_VERSION" || {
+            echo "could not read plugin package version from plugins/ocstudio/package.json" >&2; exit 1; }
+          test "$VERSION" = "$PLUGIN_VERSION" || {
+            echo "tag $TAG does not match plugin package version $PLUGIN_VERSION" >&2; exit 1; }
           echo "release $TAG ($VERSION)"
 
       - uses: dtolnay/rust-toolchain@stable
@@ -122,3 +128,22 @@ jobs:
               --title "$TAG" \
               --generate-notes
           fi
+
+      - name: Publish plugin package to npm
+        working-directory: plugins/ocstudio
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.vars.outputs.version }}"
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "::error::NODE_AUTH_TOKEN repository secret is not set; add the npm fine-grained token before the next tag/dispatch" >&2
+            exit 1
+          fi
+          PKG_NAME=$(node -p "require('./package.json').name")
+          if npm view "$PKG_NAME@$VERSION" version >/dev/null 2>&1; then
+            echo "$PKG_NAME@$VERSION is already on npm; skipping"
+            exit 0
+          fi
+          npm publish --access public --provenance
+          echo "published $PKG_NAME@$VERSION with provenance"
