@@ -13,7 +13,10 @@ set -euo pipefail
 OPENCODE="${1:?usage: plugin-contract.sh /path/to/opencode [expected-version]}"
 EXPECT_VERSION="${2:-}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-PKG="$ROOT/plugins/ocstudio"
+# PLUGIN_CONTRACT_PKG lets the test run against an installed copy of the
+# package (e.g. an npm-installed node_modules/ocstudio-plugin) instead of the
+# source tree, to verify what users actually get from the registry.
+PKG="${PLUGIN_CONTRACT_PKG:-$ROOT/plugins/ocstudio}"
 TMP="$(mktemp -d)"
 PORT="${PLUGIN_CONTRACT_PORT:-4397}"
 PID=""
