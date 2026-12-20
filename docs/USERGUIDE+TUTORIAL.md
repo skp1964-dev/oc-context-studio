@@ -503,7 +503,8 @@ For local commands, arguments are split on spaces; quoting is not interpreted.
 
 `mcp list` shows the source, native enabled/disabled state and target of servers
 installed by OC Context Studio. `mcp remove` removes the server from the native
-config and the catalog; untracked native servers are preserved.
+config and the catalog; untracked native servers are preserved unless you pass
+`--force` (which removes the native entry through the backed-up config editor).
 
 ### Migrating the legacy library
 
@@ -590,7 +591,7 @@ ocstudio-cli mcp enable NAME
 ocstudio-cli mcp disable NAME
 ocstudio-cli mcp export NAME [--enable] [--force]   # deprecated compatibility
 ocstudio-cli mcp list
-ocstudio-cli mcp remove NAME
+ocstudio-cli mcp remove NAME [--force]
 ocstudio-cli library project [--force] [--json]
 ocstudio-cli test-model <provider/model>
 ocstudio-cli measure [--all] [--server NAME]... [--timeout SECS] [--json] [--cwd DIR]

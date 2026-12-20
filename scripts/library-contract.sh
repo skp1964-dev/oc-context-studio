@@ -232,6 +232,16 @@ assert "untracked-srv" in config["mcp"]["servers"]
 print("OK untracked native MCP server is preserved")
 PY
 
+run_ocs "$OCS" mcp remove untracked-srv --force >"$ROOT/untracked-force.out"
+grep -q "removed untracked-srv" "$ROOT/untracked-force.out" \
+  || fail "forced removal of an untracked server did not report"
+python3 - "$NATIVE_CONFIG" <<'PY'
+import json, sys
+config = json.load(open(sys.argv[1]))
+assert "untracked-srv" not in config["mcp"]["servers"]
+print("OK --force removes an untracked native MCP server")
+PY
+
 # --- Legacy migration -------------------------------------------------------
 # Native conflict entries that must not be overwritten without --force.
 mkdir -p "$NATIVE_SKILLS/native-conflict"

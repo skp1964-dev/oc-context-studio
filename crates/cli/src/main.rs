@@ -388,10 +388,13 @@ enum McpCmd {
     },
     /// List MCP servers installed by OC Context Studio and their native state.
     List,
-    /// Remove an installed MCP server from the native config.
+    /// Remove an installed MCP server (or an untracked native entry with --force).
     Remove {
         #[arg(add = ArgValueCompleter::new(complete_managed_mcps))]
         name: String,
+        /// Remove a native server even if OC Context Studio did not install it.
+        #[arg(long)]
+        force: bool,
     },
 }
 
@@ -854,8 +857,8 @@ fn run() -> Result<()> {
                     );
                 }
             }
-            McpCmd::Remove { name } => {
-                if ocstudio_core::library::remove_mcp(&name)? {
+            McpCmd::Remove { name, force } => {
+                if ocstudio_core::library::remove_mcp_with_force(&name, force)? {
                     println!("removed {name}");
                 } else {
                     println!("no installed server named {name}");

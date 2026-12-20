@@ -367,8 +367,9 @@ The catalog records `{version, skills: {id: {source, installed_at}}, servers:
 server configs. `inventory::scan` and `apply::runtime_config` no longer merge
 `library/skills` or `library/mcp.json`; native roots/config are the effective
 source. `skill remove` / `mcp remove` act only on catalog-tracked entries, so
-untracked native skills or servers are preserved. `mcp enable/disable` flips the
-native `disabled` flag for a tracked server.
+untracked native skills or servers are preserved; explicit `mcp remove --force`
+is the backed-up exception. `mcp enable/disable` flips the native `disabled`
+flag for a tracked server.
 
 Skills install from a local directory/file, an HTTPS `SKILL.md`, an OpenCode
 HTTP catalog (`index.json`, all entries, `<base>/<name>/<file>` downloads), or

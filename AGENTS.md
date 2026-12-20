@@ -204,8 +204,10 @@ docs/                          DESIGN.md, PLAN.md, PLUGINS.md, AGENT_API.md,
    Legacy entries migrate only through explicit `ocstudio-cli library project`
    (backup first, skip conflicts without `--force`, back up overwritten native
    destinations, skip the deprecated `ocstudio` self MCP). Never remove
-   untracked native skills/servers; `skill remove`/`mcp remove` act only on
-   catalog entries. Cap skill trees (5 MB/500 files), skip symlinks, and reject
+   untracked native skills/servers by default; `skill remove`/`mcp remove` act
+   only on catalog (or legacy) entries. Explicit `mcp remove --force` can
+   remove an untracked native server through the backed-up editor. Cap skill
+   trees (5 MB/500 files), skip symlinks, and reject
    unsafe relative paths; downloaded catalog entries keep the same caps.
 10. **The runtime config is a merge, not a replacement.** Start from the
     user's real global config (`dirs::config_dir()/opencode`, not the

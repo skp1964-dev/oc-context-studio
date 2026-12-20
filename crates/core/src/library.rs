@@ -831,24 +831,35 @@ pub fn add_mcp(name: &str, mut config: Value, force: bool) -> Result<PathBuf> {
     Ok(path)
 }
 
-pub fn remove_mcp(name: &str) -> Result<bool> {
+/// Remove an MCP server from the studio catalog/native config. Without
+/// `force`, untracked native servers are preserved; `force` also removes any
+/// native entry with this name through the backed-up config editor.
+pub fn remove_mcp_with_force(name: &str, force: bool) -> Result<bool> {
     let name = name.trim();
     if !valid_name(name) {
         bail!("invalid server name");
     }
+    let mut removed = false;
     let mut catalog = installed_catalog();
     if catalog.servers.contains_key(name) {
         crate::config_edit::remove_native_server(name)?;
         catalog.servers.remove(name);
         save_installed_catalog(&catalog)?;
-        return Ok(true);
+        removed = true;
     }
     let mut legacy = legacy_mcp_library();
-    let removed = legacy.servers.remove(name).is_some();
-    if removed {
+    if legacy.servers.remove(name).is_some() {
         save_legacy_mcp_library(&legacy)?;
+        removed = true;
+    }
+    if force {
+        removed |= crate::config_edit::remove_native_server(name)?;
     }
     Ok(removed)
+}
+
+pub fn remove_mcp(name: &str) -> Result<bool> {
+    remove_mcp_with_force(name, false)
 }
 
 /// Enable or disable a server that OC Context Studio installed in the native
