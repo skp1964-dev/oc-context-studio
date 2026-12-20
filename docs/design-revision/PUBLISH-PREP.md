@@ -112,16 +112,14 @@
 
 ## Owner actions remaining
 
-1. **Create a fresh npm token and update the secret (blocking publish).**
-   Disabling 2FA invalidated the token set earlier on 2026-12-20 (attempt
-   log item 5: ENEEDAUTH). At npmjs.com → Access Tokens create a new
-   token — recommend the classic **Automation** type so CI keeps working
-   if 2FA is re-enabled later; while 2FA is off any read+write token
-   works — and update the secret in the GitHub UI or via
-   `gh secret set NODE_AUTH_TOKEN -R skp1964-dev/oc-context-studio`.
-   If 2FA is re-enabled later, keep "disallow bypassing through
-   automation tokens" **off**, or the Automation token will fail to
-   publish as well.
+1. ~~Create a fresh npm token and update the secret~~ — done 2026-12-20
+   13:14 SGT. Note: npm no longer offers the classic **Automation** token
+   type (owner observation, 2026-12-20); the replacement is a
+   **fine-grained** token with publish permission for `ocstudio-plugin`
+   (or all packages — the package did not exist on npm yet, so a
+   name-scoped selection was not possible at creation time). If 2FA is
+   re-enabled later, re-check the token's 2FA requirement setting and the
+   account's automation-bypass rules before the next tag.
 2. **Re-run the v0.1.1 publish.** `gh run rerun 50582710649 -R
    skp1964-dev/oc-context-studio --failed` (idempotent: the GitHub
    release step clobbers, the npm step skips versions already on npm;
