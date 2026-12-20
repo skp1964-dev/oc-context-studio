@@ -101,9 +101,11 @@ The real installation has since been migrated: the installed package at
 `ocstudio` MCP entry was removed (37 MCP definitions remain, 34 disabled); the
 legacy studio library was migrated/cleared by `library project` (backup under
 `library/backups/`); and the stale `/usr/bin/ocs` plugin state is gone.
-`plugin doctor` and the legacy warnings are clean. A running OpenCode
-service/Desktop still needs a reload/restart to load the plugin and may ask to
-approve the GUI part. The 2026-12-19 snapshot above is historical.
+`plugin doctor` and the legacy warnings are clean. The running service was
+reloaded: the plugin is active with server/RPC/GUI features, RPC `listProfiles`
+answers, and the legacy MCP entry is absent at runtime. Desktop panel
+display/approval is still an interactive check. The 2026-12-19 snapshot above is
+historical.
 
 ## Current implementation guidance
 

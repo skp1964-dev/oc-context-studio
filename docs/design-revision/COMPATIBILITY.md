@@ -170,8 +170,10 @@ other auto-loaded plugins in `~/.config/opencode/plugins/` (`graphify.js`,
   not re-probed after migration.
 - Repo hygiene items are resolved for this install: stale plugin state cleared,
   legacy MCP removed, legacy library cleared. Interactive Desktop GUI-part
-  load/approval is still open (see §7.3), so the running service/Desktop needs a
-  reload/restart.
+  display/approval is still open (see §7.3). The running service has been
+  reloaded; `/api/plugin` reports `ocstudio` with `server/rpc/gui` features
+  true, RPC `listProfiles` answers, and the runtime MCP list no longer contains
+  `ocstudio`.
 
 ## 6. Compatibility matrix
 
