@@ -216,7 +216,16 @@ other auto-loaded plugins in `~/.config/opencode/plugins/` (`graphify.js`,
 3. Verify Desktop GUI-part load + confirmation flow with a minimal local
    plugin directory (`plugins` array or `~/.config/opencode/plugins`), using
    a temp config. **Server-side manifest validation verified**; interactive
-   desktop load/approval still open.
+   desktop load/approval still open. Owner checklist (per
+   opencode.ai/docs/plugins, fetched 2026-12-20):
+   - The real installation is registered in the global `opencode.jsonc`
+     `plugins` array, which Desktop loads for GUI parts without per-project
+     approval (project-level entries are loaded only after trust approval).
+   - In OpenCode Desktop: **Settings > Extensions > Plugins** (with the
+     app's own server selected) — `ocstudio` should be listed. The plugin
+     switch toggles only the Desktop UI; use **Reload** after a load failure.
+   - Confirm the ocstudio panel/commands appear and RPC works from the GUI;
+     record the outcome here.
 4. Locate OpenCode auth/credential storage (data dir vs config dir) to decide
    the strict-mode credential strategy (P0.4) without copying secrets.
    **Resolved:** config/data are separate roots; strict runtime strips literal

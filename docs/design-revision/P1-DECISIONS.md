@@ -223,5 +223,7 @@ changes beyond the two hygiene fixes below.
   `--standalone`) return "No plugins found" with an empty config — no
   built-in server plugin ids are exposed through that surface.
 - Still owner-dependent: the interactive Desktop GUI-part approval check
-  (probe §7.3), npm publish of the plugin package (P1-D5 deferred), and the
-  P2 scope.
+  (probe §7.3; owner checklist recorded in COMPATIBILITY.md) and npm publish
+  of the plugin package (P1-D5 deferred; prep and decisions recorded in
+  `PUBLISH-PREP.md`). The P2 scope is now planned as a watch plan in
+  `P2-PLAN.md` — no build work until an upstream trigger fires.

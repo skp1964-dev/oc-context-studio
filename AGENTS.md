@@ -469,3 +469,5 @@ screenshot if layout changed.
 - `README.md` — one-page overview.
 - `docs/design-revision/REPORT-ocstudio-advisory.md` — design revision brief (read first).
 - `docs/design-revision/REPORT-chat-input.md`, `docs/design-revision/REPORT.md` — background OpenCode/host reports.
+- `docs/design-revision/P2-PLAN.md` — P2 watch/upstream plan (triggers, probes, per-release re-check).
+- `docs/design-revision/PUBLISH-PREP.md` — plugin npm publish readiness and the owner decisions it needs.
