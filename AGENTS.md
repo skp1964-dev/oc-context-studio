@@ -246,13 +246,27 @@ docs/                          DESIGN.md, PLAN.md, PLUGINS.md, AGENT_API.md,
     compatibility-only, defaults to read-only (`mcp serve --allow-mutations`
     opts into mutations), and is excluded from profile presets.
 17. **Inventory respects native authority.** Policies (`policies` and
-    `experimental.policies`) are read project→global and mark skills/servers
-    `policy_denied`; budgets and full presets exclude them. The budget/full
+    `experimental.policies`) are read project→global from config files offline;
+    `scan --native` additionally reads the effective `/api/config` documents
+    (managed/Console-derived entries included) and caches them with the
+    snapshot. Matching statements mark skills/servers `policy_denied`; budgets
+    and full presets exclude them. The budget/full
     preset only count advertised skills (`autoinvoke` and a description);
     explicit `skills` sources are scanned (relative paths resolve from the
-    working directory; URLs are warned about, not scanned). `scan --native`
-    augments the inventory from the plugin RPC `tools` snapshot so
-    app/client MCP namespaces not in config become profile-coverable servers.
+    working directory; URLs are warned about, and their skills are covered by
+    the native snapshot when available). `scan --native` makes one `snapshot`
+    RPC call for the effective tools and skills and caches them at
+    `~/.config/ocstudio/native-snapshot.json` (0600, 7-day TTL); ordinary scans
+    merge a fresh cache. Native tools add namespace groups (app/client MCP
+    servers and plugin tool groups; core `opencode`/`opencode.*` namespaces are
+    skipped) as `source: native` servers so profile rules cover them. Native
+    tool groups estimate budget tokens from their live description and input
+    schema sizes (floor `DEFAULT_MCP_TOKENS`). Native
+    skills cover MCP skills (`<server>:<skill>`), embedded `skill://` skills,
+    catalogs and Console-delivered skills; sources are `mcp`, `embedded` and
+    `native` (plus their original filesystem source when already scanned). The
+    full preset includes embedded/native skills and MCP skills only for
+    selected servers.
 18. **Strict mode references credentials.** Never copy literal provider
     secrets into the runtime config (see invariant 10). Credentials come from
     the native auth store, environment variables or `{env:...}` references.
@@ -356,7 +370,9 @@ screenshot if layout changed.
   closes it. Close it programmatically with `ui.memory_mut(|m| m.close_popup())`.
 - **Dynamic completions must stay fast.** Value completers run `ocstudio-cli` per
   completion request and scan the inventory (~10 ms); never add network calls or
-  MCP probes there. `CompleteEnv` must run before any stdout in `main`.
+  MCP probes there. Ordinary scans may read the small native-snapshot cache but
+  never perform an RPC call; `--native` is explicit. `CompleteEnv` must run
+  before any stdout in `main`.
 - **Never block the render loop.** Model detection, connection tests and MCP
   measurement run on threads with `mpsc`; drain them in `update` and request
   repaints.

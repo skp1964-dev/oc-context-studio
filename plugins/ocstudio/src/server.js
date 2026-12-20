@@ -61,6 +61,48 @@ function describe(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** @param {any} ctx */
+async function toolSnapshot(ctx) {
+  const tools = await ctx.tool.list();
+  return tools.map((tool) => ({
+    id: tool.id,
+    name: tool.name,
+    namespace: tool.options?.namespace ?? null,
+    description_chars: typeof tool.description === "string" ? tool.description.length : 0,
+    input_chars: serializedLength(tool.input),
+  }));
+}
+
+/** @param {unknown} value */
+function serializedLength(value) {
+  if (value === undefined) return 0;
+  try {
+    return JSON.stringify(value)?.length ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** @param {any} ctx */
+async function skillSnapshot(ctx) {
+  // Effective native skills: roots, explicit config sources, catalogs, MCP
+  // skills (`<server>:<skill>`) and embedded skills (`skill://...`).
+  const listed = await ctx.skill.list();
+  const items = Array.isArray(listed)
+    ? listed
+    : Array.isArray(listed?.data)
+      ? listed.data
+      : [];
+  return items.map((skill) => ({
+    id: skill.id,
+    name: skill.name ?? skill.id,
+    description: skill.description ?? "",
+    autoinvoke: skill.autoinvoke !== false,
+    path: String(skill.path ?? ""),
+    content_chars: typeof skill.content === "string" ? skill.content.length : 0,
+  }));
+}
+
 // Read-only agent tools, registered only when options.agentTools === true.
 const READ_ONLY_TOOLS = [
   {
@@ -142,16 +184,13 @@ export default {
       applyProfile: (input) => runOcs(ctx, ["apply", String(input.name)]),
       revertProfile: (input) => runOcs(ctx, ["revert", String(input.name)]),
       status: () => runOcs(ctx, ["plugin", "status"]),
-      tools: async () => {
-        const tools = await ctx.tool.list();
-        return JSON.stringify(
-          tools.map((tool) => ({
-            id: tool.id,
-            name: tool.name,
-            namespace: tool.options?.namespace ?? null,
-          })),
-        );
-      },
+      tools: async () => JSON.stringify(await toolSnapshot(ctx)),
+      skills: async () => JSON.stringify(await skillSnapshot(ctx)),
+      snapshot: async () =>
+        JSON.stringify({
+          tools: await toolSnapshot(ctx),
+          skills: await skillSnapshot(ctx),
+        }),
     };
 
     // Typed RPC: the contract the GUI part and other clients call.

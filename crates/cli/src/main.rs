@@ -97,8 +97,9 @@ enum Cmd {
         json: bool,
         #[arg(long)]
         cwd: Option<PathBuf>,
-        /// Also fetch the effective model-visible tool list from the live
-        /// ocstudio plugin RPC (includes app/client MCP servers not in config).
+        /// Fetch and cache the effective native tool and skill snapshots from
+        /// the live ocstudio plugin RPC (includes app/client MCP servers and
+        /// MCP/catalog skills).
         #[arg(long)]
         native: bool,
     },
@@ -463,13 +464,49 @@ fn main() {
 fn run() -> Result<()> {
     match Cli::parse().cmd {
         Cmd::Scan { json, cwd, native } => {
-            let mut i = inv(cwd)?;
+            let dir = match cwd {
+                Some(p) => p,
+                None => std::env::current_dir()?,
+            };
+            let mut i = if native {
+                inventory::scan_offline(&dir)
+            } else {
+                inventory::scan(&dir)
+            };
             if native {
-                match workspace::effective_tools() {
-                    Ok(tools) => inventory::augment_with_native_tools(&mut i, tools),
-                    Err(error) => i
-                        .warnings
-                        .push(format!("native tool snapshot unavailable: {error}")),
+                match (
+                    workspace::effective_snapshot(),
+                    workspace::effective_policies(),
+                ) {
+                    (Ok((tools, skills)), Ok(policies)) => {
+                        inventory::augment_with_native_snapshot(
+                            &mut i,
+                            tools.clone(),
+                            skills.clone(),
+                            policies.clone(),
+                        );
+                        if let Err(error) =
+                            inventory::store_native_snapshot(tools, skills, policies)
+                        {
+                            i.warnings
+                                .push(format!("could not save native snapshot cache: {error}"));
+                        }
+                    }
+                    (snapshot, policies) => {
+                        // Fall back to the previous cached snapshot, if any.
+                        let mut cached = inventory::scan(&dir);
+                        if let Err(error) = snapshot {
+                            cached
+                                .warnings
+                                .push(format!("native tool/skill snapshot unavailable: {error}"));
+                        }
+                        if let Err(error) = policies {
+                            cached
+                                .warnings
+                                .push(format!("effective config policies unavailable: {error}"));
+                        }
+                        i = cached;
+                    }
                 }
             }
             if json {
@@ -1167,6 +1204,19 @@ fn print_scan(i: &Inventory) {
             i.servers.iter().filter(|s| s.policy_denied).count()
         );
     }
+    let native_skills = i
+        .skills
+        .iter()
+        .filter(|s| matches!(s.source.as_str(), "embedded" | "mcp" | "native"))
+        .count();
+    if native_skills > 0 {
+        println!(
+            "  native snapshot: {native_skills} skills ({} embedded, {} MCP, {} other native)",
+            i.skills.iter().filter(|s| s.source == "embedded").count(),
+            i.skills.iter().filter(|s| s.source == "mcp").count(),
+            i.skills.iter().filter(|s| s.source == "native").count(),
+        );
+    }
     println!(
         "  roots: {}",
         i.roots
@@ -1175,16 +1225,17 @@ fn print_scan(i: &Inventory) {
             .collect::<Vec<_>>()
             .join(", ")
     );
+    let configured_servers = i.servers.iter().filter(|s| s.source != "native");
     println!(
         "mcp servers: {} ({} enabled, {} measured)",
-        i.servers.len(),
-        i.servers.iter().filter(|s| !s.disabled).count(),
-        i.servers.iter().filter(|s| s.measured).count()
+        configured_servers.clone().count(),
+        configured_servers.clone().filter(|s| !s.disabled).count(),
+        configured_servers.filter(|s| s.measured).count()
     );
     if !i.native_tools.is_empty() {
         let native_namespaces = i.servers.iter().filter(|s| s.source == "native").count();
         println!(
-            "native tools: {} bound to {} MCP namespace(s) not in config",
+            "native tool snapshot: {} tools in {} namespace group(s) (app/client MCP and plugin tools)",
             i.native_tools.len(),
             native_namespaces
         );

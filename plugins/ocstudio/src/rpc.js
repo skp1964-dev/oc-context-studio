@@ -46,6 +46,8 @@ export const Ocstudio = Rpc.define({
     revertProfile: read(NAME),
     status: read(EMPTY),
     tools: read(EMPTY),
+    skills: read(EMPTY),
+    snapshot: read(EMPTY),
   },
   events: {},
 });

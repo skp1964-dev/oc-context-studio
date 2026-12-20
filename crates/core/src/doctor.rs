@@ -38,6 +38,18 @@ pub fn doctor(inv: &Inventory, profile: Option<&Profile>) -> Vec<Finding> {
         });
     }
 
+    if inv
+        .servers
+        .iter()
+        .any(|s| s.name == LEGACY_SELF_MCP && !s.disabled)
+    {
+        out.push(Finding {
+            level: Level::Warn,
+            title: "Legacy ocstudio MCP server is enabled".into(),
+            detail: "The 22-tool ocstudio management server is deprecated. Remove or disable the `ocstudio` entry in opencode.jsonc (use `mcp serve --allow-mutations` only for compatibility) and use the plugin package instead.".into(),
+        });
+    }
+
     if enabled.len() > 8 {
         out.push(Finding {
             level: Level::Warn,
@@ -187,4 +199,52 @@ pub fn doctor(inv: &Inventory, profile: Option<&Profile>) -> Vec<Finding> {
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inventory::Server;
+
+    fn server(name: &str, disabled: bool) -> Server {
+        Server {
+            name: name.into(),
+            kind: "local".into(),
+            target: "cmd".into(),
+            disabled,
+            legacy: false,
+            policy_denied: false,
+            source: "config".into(),
+            tokens: 0,
+            measured: false,
+            config: serde_json::Value::Null,
+        }
+    }
+
+    fn inventory(servers: Vec<Server>) -> Inventory {
+        Inventory {
+            skills: vec![],
+            servers,
+            policies: vec![],
+            native_tools: vec![],
+            instruction_files: vec![],
+            instruction_tokens: 0,
+            roots: vec![],
+            config_path: None,
+            warnings: vec![],
+        }
+    }
+
+    #[test]
+    fn warns_when_legacy_self_mcp_is_enabled() {
+        let findings = doctor(&inventory(vec![server(LEGACY_SELF_MCP, false)]), None);
+        assert!(findings
+            .iter()
+            .any(|f| f.title.contains("Legacy ocstudio MCP server is enabled")));
+
+        let findings = doctor(&inventory(vec![server(LEGACY_SELF_MCP, true)]), None);
+        assert!(!findings
+            .iter()
+            .any(|f| f.title.contains("Legacy ocstudio MCP server is enabled")));
+    }
 }

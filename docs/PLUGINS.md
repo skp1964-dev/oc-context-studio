@@ -95,7 +95,7 @@ OpenCode has four plugin parts, all optional and loaded from one entry: server
 | Surface | What it does |
 | --- | --- |
 | Composer command `/ocstudio` | Runs `profile list` and delivers the text to the current session. Read-only. |
-| RPC `ocstudio.*` | `listProfiles`, `showProfile`, `budget`, `doctor`, `applyProfile`, `revertProfile`, `status`, `tools`. Every method returns `{ text }`; failures use the declared `failed` error. |
+| RPC `ocstudio.*` | `listProfiles`, `showProfile`, `budget`, `doctor`, `applyProfile`, `revertProfile`, `status`, `tools`, `skills`, `snapshot`. Every method returns `{ text }`; failures use the declared `failed` error. |
 | Desktop GUI | Context Studio panel (profile list, Budget, Apply, Refresh) and commands "Profiles and budget" + "Doctor". Calls the RPC through `Server.RpcAsync("ocstudio", ...)`. |
 | Agent tools (opt-in) | `ocstudio_scan`, `ocstudio_doctor`, `ocstudio_profile_list`, `ocstudio_profile_show`, `ocstudio_budget`, `ocstudio_skill_list`, `ocstudio_mcp_list`, `ocstudio_models_list`. Read-only only; registered when `agentTools: true`. |
 
@@ -103,11 +103,22 @@ RPC registration uses `import { Rpc } from "@opencode/plugin/rpc"` and
 `ctx.rpc.register(Ocstudio, handlers)`; the GUI needs `capabilities =
 ["server-rpc"]` and calls `Server.RpcAsync`. HTTP clients can call a method at
 `/api/rpc/ocstudio/<method>` with `{"input":{...}}` when the plugin is loaded.
-The `tools` method returns JSON of `{ id, name, namespace }` from
+The `tools` method returns JSON of
+`{ id, name, namespace, description_chars, input_chars }` from
 `ctx.tool.list()` at call time, so it includes MCP/app/plugin tools that are
-connected later than plugin setup. `ocstudio-cli scan --native` uses it through
-`opencode api` to add unknown MCP namespaces (e.g. app/client servers that never
-appear in config) to the inventory.
+connected later than plugin setup. Native namespace groups use those sizes for
+a rough description+schema token estimate. The `skills` method returns the effective
+native skill list from `ctx.skill.list()` (roots, explicit sources, catalogs,
+MCP skills `<server>:<skill>` and embedded `skill://` skills). `snapshot`
+returns both in one `{ tools, skills }` object.
+`ocstudio-cli scan --native` calls `snapshot` through `opencode api`, merges
+unknown tool namespace groups (app/client MCP servers and plugin tools; core
+`opencode`/`opencode.*` groups are skipped) into the inventory, and caches the
+result at `~/.config/ocstudio/native-snapshot.json` (0600, 7-day TTL). It also
+reads effective `/api/config` policy documents so managed/Console-derived
+policy statements (when exposed) are cached with the snapshot.
+Ordinary scans merge that cache, so `apply`/`launch` rule generation covers
+native-only resources without an RPC call on every invocation.
 
 The server part never registers an agent tool unless `agentTools: true`, and
 never registers a mutating tool. It shells out asynchronously (`execFile`) with

@@ -24,6 +24,10 @@ ocstudio-plugin     one OpenCode plugin package: server + RPC + Desktop GUI
   and all instruction files. Token counts are `chars / 4`.
 - **Measure** MCP instruction cost with a real JSON-RPC `initialize` probe
   (stdio or HTTP), cache it, and use measured values in the budget.
+- **Native snapshot** — `ocstudio-cli scan --native` merges the live effective
+  tool/skill list (app/client MCP servers, plugin tool groups, MCP/catalog and
+  embedded skills) and caches it, so `apply`/`launch` rules cover resources
+  that never appear in config.
 - **Pick models** from a searchable, editable list: the three most recently used
   models, then everything `opencode models` reports.
 - **Test a model** with one click: a tiny prompt through a deny-all probe config

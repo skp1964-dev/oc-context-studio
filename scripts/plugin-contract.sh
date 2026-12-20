@@ -129,4 +129,32 @@ if text != "[]":
 print("OK RPC listProfiles")
 PY
 
+SKILLS="$(curl -s -m 10 -u "opencode:$PASS" -X POST \
+  "http://127.0.0.1:$PORT/api/rpc/ocstudio/skills" \
+  -H 'content-type: application/json' --data '{"input":{}}')"
+printf '%s' "$SKILLS" > "$TMP/skills.json"
+python3 - "$TMP/skills.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+text = d.get("output", {}).get("text")
+skills = json.loads(text) if isinstance(text, str) else text
+if not isinstance(skills, list):
+    raise SystemExit(f"FAIL: RPC skills returned {d}")
+print("OK RPC skills:", len(skills), "entries")
+PY
+
+SNAP="$(curl -s -m 10 -u "opencode:$PASS" -X POST \
+  "http://127.0.0.1:$PORT/api/rpc/ocstudio/snapshot" \
+  -H 'content-type: application/json' --data '{"input":{}}')"
+printf '%s' "$SNAP" > "$TMP/snapshot.json"
+python3 - "$TMP/snapshot.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+text = d.get("output", {}).get("text")
+value = json.loads(text) if isinstance(text, str) else text
+if not isinstance(value, dict) or not isinstance(value.get("tools"), list) or not isinstance(value.get("skills"), list):
+    raise SystemExit(f"FAIL: RPC snapshot returned {d}")
+print("OK RPC snapshot:", len(value["tools"]), "tools,", len(value["skills"]), "skills")
+PY
+
 echo "PASS: plugin contract ($version)"

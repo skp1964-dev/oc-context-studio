@@ -125,10 +125,20 @@
   effective tool list, and `ocstudio-cli scan --native` merges unknown MCP
   namespaces (app/client servers that never appear in config) into the
   inventory.
-- Remaining: automatically enrich the inventory used by `apply`/`launch`
-  (currently only `scan --native`; generated rules can miss native-only
-  namespaces until then); MCP-provided skills; Console-managed policy delivery
-  (not visible to a local scan).
+- Native snapshot (2026-12-20): the plugin `snapshot` RPC returns effective
+  tools and skills in one call; `scan --native` caches it at
+  `~/.config/ocstudio/native-snapshot.json` (0600, 7-day TTL) and ordinary
+  scans merge it, so `apply`/`launch` rule generation covers native-only tool
+  namespace groups and skills. Core `opencode`/`opencode.*` namespaces are
+  skipped; the remaining namespaces may be app/client MCP servers or plugin
+  tool groups. Native skills cover MCP (`<server>:<skill>`), embedded
+  (`skill://`), catalog and Console-delivered skills.
+- Effective policy capture (2026-12-20): `scan --native` also reads
+  `/api/config` documents, so managed/Console-derived policy statements
+  exposed by the server are cached and recomputed into `policy_denied` flags.
+  Native tool groups carry a rough description+schema token estimate;
+  configured MCP servers still measure instructions only (native-measured
+  comparison is P1).
 
 ### D9 — MCP protocol upgrade
 - **Status: implemented (2026-12-20)** — `measure.rs` probes with
@@ -145,13 +155,16 @@ form and pushed the invariant/doc updates:
 | --- | --- | --- |
 | P0.1 plugin convergence | done (local path) | `plugins/ocstudio` server+RPC+GUI, contract 1.22, native RPC and GUI features verified on dev-1500 **and stable v2.6.4**; npm publish later (D5) |
 | P0.2 tool surface | done | no mutating agent tools; `agentTools: true` opts into read-only tools; `/ocstudio` command; MCP server read-only by default + `--allow-mutations`; presets skip the legacy `ocstudio` server |
-| P0.3 native authority | mostly done | policies, subagent rules, global-permission merge, `scan --native`/RPC tools; remaining: auto-enrichment in apply/launch, MCP skills, Console policies |
+| P0.3 native authority | done | policies from files and `/api/config`, subagent rules, global-permission merge, native tool/skill snapshot + cache (used by apply/launch); Console policies appear when the server exposes them; legacy self MCP is warned by doctor |
 | P0.4 strict runtime | done | preserves plugins/policies/global permissions/explicit sources; strips literal provider credentials (references kept); auth store remains in the data dir (`debug paths` confirmed config and data are separate) |
-| P0.5 V2 semantics | mostly done | explicit `skills` sources, autoinvoke/description budget, protocol 2026-07-28; remaining: MCP skills/catalogs (URLs warned), Code Mode cost |
-| P0.6 hygiene | in progress | package/plugin docs rewritten, invariants updated, package validation tests, `scripts/plugin-contract.sh` passes on dev-1500 and stable 2.6.4; remaining: legacy state cleanup if desired |
+| P0.5 V2 semantics | done (P0 scope) | explicit `skills` sources, native MCP/catalog/embedded skills, autoinvoke/description budget, protocol 2026-07-28, native tool-schema cost estimate, legacy-`mcp` migration plan; measured comparison for configured servers is P1 |
+| P0.6 hygiene | done | package/plugin docs rewritten, invariants updated, 86 core + 3 GUI tests, stable contract job in CI, `.deb` plugin-file checks, legacy state/self-MCP doctor warnings |
 
 Verification run: `cargo fmt`, `cargo clippy --workspace --all-targets --locked
--- -D warnings`, `cargo test` (77 core + 3 GUI tests), local-path plugin load
+-- -D warnings`, `cargo test` (86 core + 3 GUI tests), local-path plugin load
 and RPC on dev-1500 and stable v2.6.4 (temp downloads), contract script
-`scripts/plugin-contract.sh` on both, registration/status/doctor/unregister
-round-trip, and `scan --native` best-effort path.
+`scripts/plugin-contract.sh` on both (includes tools/skills/snapshot RPCs; CI
+runs the stable contract job), checksum-verified stable download,
+registration/status/doctor/unregister round-trip, live `scan --native`
+integration probe with isolated server/cache (tools, skills and effective
+policies), and a full profile built from the cached snapshot.

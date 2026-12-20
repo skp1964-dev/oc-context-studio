@@ -94,6 +94,14 @@ jobs:
           test -f "$completion"
           bash -n "$completion"
           test -f "$RUNNER_TEMP/deb/usr/share/icons/hicolor/scalable/apps/ocstudio.svg"
+          plugin="$RUNNER_TEMP/deb/usr/share/ocstudio/plugins/ocstudio"
+          test -f "$plugin/package.json"
+          test -f "$plugin/src/server.js"
+          test -f "$plugin/src/rpc.js"
+          test -f "$plugin/gui/plugin.toml"
+          test -f "$plugin/gui/init.js"
+          test ! -e "$RUNNER_TEMP/deb/usr/share/ocstudio/plugins/opencode"
+          test ! -e "$RUNNER_TEMP/deb/usr/share/ocstudio/plugins/desktop"
 
       - name: Collect artifacts
         run: |
@@ -109,3 +117,24 @@ jobs:
           path: dist/*
           if-no-files-found: error
           retention-days: 14
+
+  plugin-contract:
+    name: OpenCode plugin contract (stable 2.6.4)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download and verify stable OpenCode
+        run: |
+          set -euo pipefail
+          curl -L --fail --retry 2 -o /tmp/opencode.tar.gz \
+            https://github.com/anomalyco/opencode/releases/download/v2.6.4/opencode-linux-x64.tar.gz
+          curl -L --fail --retry 2 -o /tmp/SHA256SUMS \
+            https://github.com/anomalyco/opencode/releases/download/v2.6.4/SHA256SUMS
+          mv /tmp/opencode.tar.gz /tmp/opencode-linux-x64.tar.gz
+          (cd /tmp && sha256sum --ignore-missing -c SHA256SUMS)
+          mkdir -p /tmp/opencode
+          tar -xzf /tmp/opencode-linux-x64.tar.gz -C /tmp/opencode
+
+      - name: Run contract test
+        run: scripts/plugin-contract.sh /tmp/opencode/opencode 2.6.4

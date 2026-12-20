@@ -1,7 +1,9 @@
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Fixed part of the prompt that we always pay for: harness text, tool
 /// signatures, deferred-catalog headers and the built-in skill/tool docs.
@@ -11,6 +13,10 @@ pub const DEFAULT_MCP_TOKENS: usize = 120;
 /// Name of the legacy self-managed MCP server (the 22-tool management surface).
 /// It is deprecated in favour of the plugin and must not be selected by presets.
 pub const LEGACY_SELF_MCP: &str = "ocstudio";
+/// Version of the cached native tool/skill snapshot.
+pub const NATIVE_SNAPSHOT_VERSION: u32 = 3;
+/// Native snapshots older than this are ignored by ordinary scans.
+const NATIVE_SNAPSHOT_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 
 pub fn approx_tokens(text: &str) -> usize {
     text.chars().count().div_ceil(4)
@@ -18,7 +24,7 @@ pub fn approx_tokens(text: &str) -> usize {
 
 /// Native hard-boundary statement (policies are not permissions and cannot be
 /// lifted by a profile).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Policy {
     pub action: String,
     pub resource: String,
@@ -26,13 +32,58 @@ pub struct Policy {
 }
 
 /// One model-visible tool reported by the live ocstudio plugin RPC.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NativeTool {
     pub id: String,
     #[serde(default)]
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
+    /// Description length reported by the live tool definition.
+    #[serde(default)]
+    pub description_chars: usize,
+    /// Serialized input-schema length reported by the live tool definition.
+    #[serde(default)]
+    pub input_chars: usize,
+}
+
+/// One effective skill reported by the live ocstudio plugin RPC: roots,
+/// explicit config sources, catalogs, MCP skills (`<server>:<skill>`) and
+/// embedded skills (`skill://...`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NativeSkill {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_true")]
+    pub autoinvoke: bool,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub content_chars: usize,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Cached native tool/skill snapshot, refreshed by `scan --native`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NativeSnapshot {
+    #[serde(default)]
+    pub version: u32,
+    #[serde(default)]
+    pub captured_at: u64,
+    #[serde(default)]
+    pub tools: Vec<NativeTool>,
+    #[serde(default)]
+    pub skills: Vec<NativeSkill>,
+    /// Effective policy statements from `/api/config` (managed/Console-derived
+    /// documents included), in native precedence order.
+    #[serde(default)]
+    pub policies: Vec<Policy>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -365,7 +416,7 @@ fn config_skill_sources(value: &serde_json::Value) -> Vec<String> {
         .collect()
 }
 
-fn collect_policies(value: &serde_json::Value, out: &mut Vec<Policy>) {
+pub(crate) fn collect_policies(value: &serde_json::Value, out: &mut Vec<Policy>) {
     let push = |items: &[serde_json::Value], out: &mut Vec<Policy>| {
         for item in items {
             let action = item.get("action").and_then(|v| v.as_str()).unwrap_or("");
@@ -497,7 +548,19 @@ fn instruction_files(cwd: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// Offline inventory plus the cached native snapshot (when fresh), so profiles
+/// generated from it cover app/client MCP namespaces and native-only skills.
 pub fn scan(cwd: &Path) -> Inventory {
+    scan_inner(cwd, true)
+}
+
+/// Offline inventory without the cached native snapshot. Used by
+/// `scan --native` before refreshing the cache.
+pub fn scan_offline(cwd: &Path) -> Inventory {
+    scan_inner(cwd, false)
+}
+
+fn scan_inner(cwd: &Path, use_native_cache: bool) -> Inventory {
     let mut warnings = Vec::new();
     let paths = config_paths(cwd);
     let global_dir = opencode_config_dir();
@@ -596,7 +659,7 @@ pub fn scan(cwd: &Path) -> Inventory {
         }
     }
 
-    Inventory {
+    let mut inv = Inventory {
         skills,
         servers: servers.into_values().collect(),
         policies,
@@ -606,41 +669,199 @@ pub fn scan(cwd: &Path) -> Inventory {
         roots: roots.into_iter().map(|(_, p)| p).collect(),
         config_path: paths.last().cloned(),
         warnings,
+    };
+    if use_native_cache {
+        if let Some(snapshot) = load_native_snapshot() {
+            augment_with_native_snapshot(
+                &mut inv,
+                snapshot.tools,
+                snapshot.skills,
+                snapshot.policies,
+            );
+        }
     }
+    inv
 }
 
 /// Merge an effective native tool snapshot (from the running plugin RPC) into
-/// the offline inventory. Unknown MCP namespaces become servers so profile
-/// rules can cover app/client-provided servers that never appear in config.
-/// The built-in `opencode` namespace is not an MCP server and is skipped.
+/// the offline inventory. Unknown namespace groups become servers so profile
+/// rules can cover app/client MCP servers and plugin tools that never appear
+/// in config. Core `opencode` namespaces are always present and are skipped.
 pub fn augment_with_native_tools(inv: &mut Inventory, tools: Vec<NativeTool>) {
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    let policies = inv.policies.clone();
+    let mut groups: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     for tool in &tools {
         if let Some(namespace) = &tool.namespace {
-            if namespace.is_empty() || namespace == "opencode" {
+            if namespace.is_empty() || namespace == "opencode" || namespace.starts_with("opencode.")
+            {
                 continue;
             }
-            *counts.entry(namespace.clone()).or_default() += 1;
+            let group = groups.entry(namespace.clone()).or_default();
+            group.0 += 1;
+            group.1 += (tool.description_chars + tool.input_chars).div_ceil(4);
         }
     }
-    for (name, count) in counts {
+    for (name, (count, estimate)) in groups {
         if inv.servers.iter().any(|server| server.name == name) {
             continue;
         }
+        let policy_denied = !policy_allows(&policies, "mcp.use", &name);
         inv.servers.push(Server {
             name,
             kind: "native".into(),
             target: format!("{count} tool(s) advertised at runtime"),
             disabled: false,
             legacy: false,
-            policy_denied: false,
+            policy_denied,
             source: "native".into(),
-            tokens: DEFAULT_MCP_TOKENS,
+            // Observed descriptions plus input schemas; keep a small floor for
+            // tools whose schema/description was not exposed.
+            tokens: estimate.max(DEFAULT_MCP_TOKENS),
             measured: false,
             config: serde_json::Value::Null,
         });
     }
     inv.native_tools = tools;
+}
+
+/// Merge a native tool/skill snapshot (fresh RPC or cached) into the inventory.
+pub fn augment_with_native_snapshot(
+    inv: &mut Inventory,
+    tools: Vec<NativeTool>,
+    skills: Vec<NativeSkill>,
+    policies: Vec<Policy>,
+) {
+    apply_policies(inv, policies);
+    merge_native_skills(inv, skills);
+    augment_with_native_tools(inv, tools);
+}
+
+/// Replace the policy set with the native effective set and recompute the
+/// hard-deny flags on every skill and server.
+pub fn apply_policies(inv: &mut Inventory, policies: Vec<Policy>) {
+    inv.policies = policies;
+    let policies = inv.policies.clone();
+    for skill in &mut inv.skills {
+        skill.policy_denied = !policy_allows(&policies, "skill.use", &skill.id);
+    }
+    for server in &mut inv.servers {
+        server.policy_denied = !policy_allows(&policies, "mcp.use", &server.name);
+    }
+}
+
+fn merge_native_skills(inv: &mut Inventory, native: Vec<NativeSkill>) {
+    let rules = global_skill_rules();
+    let policies = inv.policies.clone();
+    for entry in native {
+        if entry.id.is_empty() {
+            continue;
+        }
+        let tokens = if entry.description.trim().is_empty() {
+            0
+        } else {
+            approx_tokens(&format!(
+                "{} {} {}",
+                entry.id, entry.name, entry.description
+            ))
+        };
+        if let Some(existing) = inv.skills.iter_mut().find(|s| s.id == entry.id) {
+            // Native resolution is authoritative for description/autoinvoke.
+            existing.name = entry.name;
+            existing.description = entry.description;
+            existing.autoinvoke = entry.autoinvoke;
+            existing.tokens = tokens;
+            existing.globally_denied = !globally_allowed(&existing.id, &rules);
+            existing.policy_denied = !policy_allows(&policies, "skill.use", &existing.id);
+        } else {
+            let source = if entry.id.contains(':') {
+                "mcp"
+            } else if entry.path.starts_with("skill://") {
+                "embedded"
+            } else {
+                "native"
+            };
+            let id = entry.id;
+            let globally_denied = !globally_allowed(&id, &rules);
+            let policy_denied = !policy_allows(&policies, "skill.use", &id);
+            inv.skills.push(Skill {
+                id,
+                name: entry.name,
+                description: entry.description,
+                path: PathBuf::from(entry.path),
+                source: source.into(),
+                tokens,
+                autoinvoke: entry.autoinvoke,
+                globally_denied,
+                policy_denied,
+                shadowed: 0,
+            });
+        }
+    }
+    inv.skills.sort_by(|a, b| a.id.cmp(&b.id));
+}
+
+pub fn native_snapshot_path() -> PathBuf {
+    studio_root().join("native-snapshot.json")
+}
+
+/// Persist the latest native tool/skill snapshot. Ordinary scans read it for up
+/// to seven days, so apply/launch rules cover native-only resources without a
+/// server call on every invocation.
+pub fn store_native_snapshot(
+    tools: Vec<NativeTool>,
+    skills: Vec<NativeSkill>,
+    policies: Vec<Policy>,
+) -> Result<()> {
+    store_native_snapshot_at(&native_snapshot_path(), tools, skills, policies)
+}
+
+fn store_native_snapshot_at(
+    path: &Path,
+    tools: Vec<NativeTool>,
+    skills: Vec<NativeSkill>,
+    policies: Vec<Policy>,
+) -> Result<()> {
+    let snapshot = NativeSnapshot {
+        version: NATIVE_SNAPSHOT_VERSION,
+        captured_at: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+        tools,
+        skills,
+        policies,
+    };
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+    }
+    fs::write(path, serde_json::to_string_pretty(&snapshot)?)
+        .with_context(|| format!("write {}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+fn load_native_snapshot() -> Option<NativeSnapshot> {
+    load_native_snapshot_at(&native_snapshot_path())
+}
+
+fn load_native_snapshot_at(path: &Path) -> Option<NativeSnapshot> {
+    let text = fs::read_to_string(path).ok()?;
+    let snapshot: NativeSnapshot = serde_json::from_str(&text).ok()?;
+    if snapshot.version != NATIVE_SNAPSHOT_VERSION {
+        return None;
+    }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    if snapshot.captured_at == 0 || snapshot.captured_at > now {
+        return None;
+    }
+    if now.saturating_sub(snapshot.captured_at) > NATIVE_SNAPSHOT_TTL_SECS {
+        return None;
+    }
+    Some(snapshot)
 }
 
 #[cfg(test)]
@@ -677,21 +898,27 @@ mod tests {
                 id: "opencode_console_list".into(),
                 name: "list".into(),
                 namespace: Some("opencode_console".into()),
+                description_chars: 1000,
+                ..Default::default()
             },
             NativeTool {
                 id: "opencode_console_run".into(),
                 name: "run".into(),
                 namespace: Some("opencode_console".into()),
+                description_chars: 1000,
+                ..Default::default()
             },
             NativeTool {
                 id: "opencode_list_mcp_resources".into(),
                 name: "list_mcp_resources".into(),
                 namespace: Some("opencode".into()),
+                ..Default::default()
             },
             NativeTool {
                 id: "read".into(),
                 name: "read".into(),
                 namespace: None,
+                ..Default::default()
             },
         ];
         augment_with_native_tools(&mut inv, tools);
@@ -700,6 +927,178 @@ mod tests {
             .iter()
             .any(|s| s.name == "opencode_console" && s.source == "native"));
         assert!(!inv.servers.iter().any(|s| s.name == "opencode"));
+        let console = inv
+            .servers
+            .iter()
+            .find(|s| s.name == "opencode_console")
+            .unwrap();
+        assert_eq!(console.tokens, 500);
         assert_eq!(inv.native_tools.len(), 4);
+    }
+
+    #[test]
+    fn native_skills_merge_and_classify() {
+        let mut inv = Inventory {
+            skills: vec![Skill {
+                id: "existing".into(),
+                name: "Existing".into(),
+                description: "old".into(),
+                path: PathBuf::from("/tmp/existing/SKILL.md"),
+                source: "opencode".into(),
+                tokens: 1,
+                autoinvoke: true,
+                globally_denied: false,
+                policy_denied: false,
+                shadowed: 2,
+            }],
+            servers: vec![],
+            policies: vec![],
+            native_tools: vec![],
+            instruction_files: vec![],
+            instruction_tokens: 0,
+            roots: vec![],
+            config_path: None,
+            warnings: vec![],
+        };
+        let native = vec![
+            NativeSkill {
+                id: "existing".into(),
+                name: "Existing".into(),
+                description: "new description".into(),
+                autoinvoke: false,
+                path: "/tmp/existing/SKILL.md".into(),
+                content_chars: 0,
+            },
+            NativeSkill {
+                id: "opencode".into(),
+                name: "OpenCode".into(),
+                description: "built in".into(),
+                autoinvoke: true,
+                path: "skill://opencode/SKILL.md".into(),
+                content_chars: 10,
+            },
+            NativeSkill {
+                id: "team:deploy".into(),
+                name: "Deploy".into(),
+                description: "mcp skill".into(),
+                autoinvoke: true,
+                path: "skill://team:deploy/SKILL.md".into(),
+                content_chars: 0,
+            },
+            NativeSkill {
+                id: "catalog-skill".into(),
+                name: "Catalog".into(),
+                description: "from catalog".into(),
+                autoinvoke: true,
+                path: "/cache/catalog/SKILL.md".into(),
+                content_chars: 0,
+            },
+        ];
+        augment_with_native_snapshot(&mut inv, vec![], native, vec![]);
+
+        assert_eq!(inv.skills.len(), 4);
+        let existing = inv.skills.iter().find(|s| s.id == "existing").unwrap();
+        assert_eq!(existing.description, "new description");
+        assert!(!existing.autoinvoke);
+        assert_eq!(existing.source, "opencode");
+        assert_eq!(existing.shadowed, 2);
+        assert!(inv
+            .skills
+            .iter()
+            .any(|s| s.id == "opencode" && s.source == "embedded"));
+        assert!(inv
+            .skills
+            .iter()
+            .any(|s| s.id == "team:deploy" && s.source == "mcp"));
+        assert!(inv
+            .skills
+            .iter()
+            .any(|s| s.id == "catalog-skill" && s.source == "native"));
+    }
+
+    #[test]
+    fn native_snapshot_cache_round_trips_and_expires() {
+        let dir =
+            std::env::temp_dir().join(format!("ocstudio-native-snapshot-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("native-snapshot.json");
+        let tools = vec![NativeTool {
+            id: "srv_tool".into(),
+            name: "tool".into(),
+            namespace: Some("srv".into()),
+            ..Default::default()
+        }];
+        let skills = vec![NativeSkill {
+            id: "s".into(),
+            name: "S".into(),
+            description: "d".into(),
+            autoinvoke: true,
+            path: "/tmp/SKILL.md".into(),
+            content_chars: 0,
+        }];
+        store_native_snapshot_at(&path, tools, skills, vec![]).unwrap();
+        let loaded = load_native_snapshot_at(&path).unwrap();
+        assert_eq!(loaded.tools.len(), 1);
+        assert_eq!(loaded.skills.len(), 1);
+
+        let mut stale = loaded;
+        stale.captured_at = 1;
+        fs::write(&path, serde_json::to_string(&stale).unwrap()).unwrap();
+        assert!(load_native_snapshot_at(&path).is_none());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn current_and_legacy_mcp_shapes_normalise() {
+        let value = serde_json::json!({
+            "mcp": {
+                "servers": {
+                    "new": {"type": "remote", "url": "https://example.invalid/mcp", "disabled": true}
+                },
+                "old": {"type": "local", "command": ["server", "--flag"]},
+                "timeout": {"startup": 1000}
+            }
+        });
+        let mut servers = BTreeMap::new();
+        collect_servers(&value, &mut servers);
+        let new = servers.get("new").unwrap();
+        assert!(new.disabled && !new.legacy);
+        let old = servers.get("old").unwrap();
+        assert!(old.legacy && !old.disabled);
+        assert_eq!(old.kind, "local");
+        assert_eq!(old.target, "server --flag");
+        assert!(!servers.contains_key("timeout"));
+    }
+
+    #[test]
+    fn config_skill_sources_accept_both_shapes() {
+        assert_eq!(
+            config_skill_sources(&serde_json::json!({"skills": ["a", "b"]})),
+            vec!["a".to_string(), "b".to_string()]
+        );
+        assert_eq!(
+            config_skill_sources(&serde_json::json!({"skills": {"paths": ["/x"]}})),
+            vec!["/x".to_string()]
+        );
+        assert!(config_skill_sources(&serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn policies_are_last_match_wins() {
+        let policies = vec![
+            Policy {
+                action: "skill.use".into(),
+                resource: "team:*".into(),
+                effect: "deny".into(),
+            },
+            Policy {
+                action: "skill.use".into(),
+                resource: "team:deploy".into(),
+                effect: "allow".into(),
+            },
+        ];
+        assert!(policy_allows(&policies, "skill.use", "team:deploy"));
+        assert!(!policy_allows(&policies, "skill.use", "team:other"));
+        assert!(policy_allows(&policies, "mcp.use", "team:other"));
     }
 }

@@ -56,6 +56,17 @@ pub struct Profile {
     pub launch_cwd: Option<String>,
 }
 
+/// MCP skill IDs are `<server>:<skill>`, with `/` and `\` in server names
+/// percent-encoded by the native resolver.
+fn server_label(name: &str) -> String {
+    name.replace('/', "%2F").replace('\\', "%5C")
+}
+
+fn mcp_skill_server(id: &str) -> Option<&str> {
+    let (server, _) = id.split_once(':')?;
+    (!server.is_empty()).then_some(server)
+}
+
 impl Profile {
     pub fn new(name: &str) -> Self {
         Self {
@@ -76,25 +87,30 @@ impl Profile {
     /// servers that are enabled globally. Compatibility imports stay out
     /// unless explicitly selected.
     pub fn full(inv: &Inventory) -> Self {
+        let servers: Vec<String> = inv
+            .servers
+            .iter()
+            .filter(|s| !s.disabled && !s.policy_denied && s.name != LEGACY_SELF_MCP)
+            .map(|s| s.name.clone())
+            .collect();
         let skills = inv
             .skills
             .iter()
             .filter(|s| {
-                (s.source == "opencode"
-                    || s.source == "project"
-                    || s.source == "managed"
-                    || s.source == "config")
+                let curated = matches!(
+                    s.source.as_str(),
+                    "opencode" | "project" | "managed" | "config" | "embedded" | "native"
+                );
+                let mcp_available = s.source == "mcp"
+                    && mcp_skill_server(&s.id).is_some_and(|server| {
+                        servers.iter().any(|name| server_label(name) == server)
+                    });
+                (curated || mcp_available)
                     && !s.globally_denied
                     && !s.policy_denied
                     && s.advertised()
             })
             .map(|s| s.id.clone())
-            .collect();
-        let servers = inv
-            .servers
-            .iter()
-            .filter(|s| !s.disabled && !s.policy_denied && s.name != LEGACY_SELF_MCP)
-            .map(|s| s.name.clone())
             .collect();
         Self {
             skills,
@@ -453,6 +469,21 @@ mod tests {
         }
     }
 
+    fn server(name: &str, disabled: bool) -> crate::inventory::Server {
+        crate::inventory::Server {
+            name: name.into(),
+            kind: "remote".into(),
+            target: "https://example.invalid".into(),
+            disabled,
+            legacy: false,
+            policy_denied: false,
+            source: "config".into(),
+            tokens: 0,
+            measured: false,
+            config: serde_json::Value::Null,
+        }
+    }
+
     #[test]
     fn subagent_rules_deny_by_default_and_allowlist() {
         let mut p = Profile::new("x");
@@ -502,5 +533,32 @@ mod tests {
         let inv = empty_inventory(skills);
         let p = Profile::full(&inv);
         assert_eq!(p.skills, vec!["a".to_string()]);
+    }
+
+    #[test]
+    fn full_preset_includes_embedded_and_selected_mcp_skills() {
+        let mut embedded = skill("opencode", "built-in", true, false, 10);
+        embedded.source = "embedded".into();
+        let mut mcp = skill("team:deploy", "mcp skill", true, false, 10);
+        mcp.source = "mcp".into();
+        let mut other = skill("other:deploy", "mcp skill", true, false, 10);
+        other.source = "mcp".into();
+        let inv = Inventory {
+            skills: vec![embedded, mcp, other],
+            servers: vec![server("team", false), server("other", true)],
+            policies: vec![],
+            native_tools: vec![],
+            instruction_files: vec![],
+            instruction_tokens: 0,
+            roots: vec![],
+            config_path: None,
+            warnings: vec![],
+        };
+        let p = Profile::full(&inv);
+        assert!(p.skills.contains(&"opencode".to_string()));
+        assert!(p.skills.contains(&"team:deploy".to_string()));
+        assert!(!p.skills.contains(&"other:deploy".to_string()));
+        assert!(p.servers.contains(&"team".to_string()));
+        assert!(!p.servers.contains(&"other".to_string()));
     }
 }

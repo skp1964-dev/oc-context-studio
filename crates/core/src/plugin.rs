@@ -537,6 +537,7 @@ pub fn unregister_opencode(config: Option<PathBuf>) -> Result<bool> {
     if specs.is_empty() {
         state.opencode = OpenCodeRegistration::default();
         state.rune = DesktopRegistration::default();
+        state.ocs_bin = None;
         save_state(&state)?;
         return Ok(false);
     }
@@ -558,6 +559,7 @@ pub fn unregister_opencode(config: Option<PathBuf>) -> Result<bool> {
     state.opencode = OpenCodeRegistration::default();
     // The GUI part lives in the same package, so it goes with the entry.
     state.rune = DesktopRegistration::default();
+    state.ocs_bin = None;
     save_state(&state)?;
     Ok(removed)
 }
@@ -796,6 +798,7 @@ pub fn validate_package(dir: &Path) -> PackageCheck {
 
 pub fn doctor() -> Vec<DoctorFinding> {
     let mut out = Vec::new();
+    let state = load_state();
 
     let cli_bin = resolve_cli_bin();
     if cli_bin.is_file() {
@@ -808,6 +811,17 @@ pub fn doctor() -> Vec<DoctorFinding> {
             level: "error".into(),
             message: format!("ocstudio-cli binary not found at {}", cli_bin.display()),
         });
+    }
+    if let Some(recorded) = state.ocs_bin.as_deref() {
+        if Path::new(recorded) != cli_bin {
+            out.push(DoctorFinding {
+                level: "warn".into(),
+                message: format!(
+                    "legacy plugin state records ocs_bin `{recorded}`; the current CLI is `{}`. Run plugin unregister-* to clear stale state.",
+                    cli_bin.display()
+                ),
+            });
+        }
     }
 
     match resolve_plugin_package() {

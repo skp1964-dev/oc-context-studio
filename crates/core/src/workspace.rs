@@ -4,7 +4,7 @@
 //! authentication and the user's OPENCODE_BIN override are respected.
 
 use crate::apply;
-use crate::inventory::NativeTool;
+use crate::inventory::{NativeSkill, NativeTool, Policy};
 use crate::profile::Rule;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -294,6 +294,115 @@ pub fn effective_tools() -> Result<Vec<NativeTool>> {
     parse_tool_snapshot(&response)
 }
 
+/// Effective native skills (roots, explicit sources, catalogs, MCP and embedded
+/// skills) reported by the live ocstudio plugin RPC.
+pub fn effective_skills() -> Result<Vec<NativeSkill>> {
+    let response = api(
+        "POST",
+        "/api/rpc/ocstudio/skills",
+        Some(&json!({"input": {}})),
+        Duration::from_secs(5),
+    )?;
+    parse_skill_snapshot(&response)
+}
+
+/// Effective tools and skills in one RPC round-trip, as used by
+/// `scan --native` to refresh the cached snapshot.
+pub fn effective_snapshot() -> Result<(Vec<NativeTool>, Vec<NativeSkill>)> {
+    let response = api(
+        "POST",
+        "/api/rpc/ocstudio/snapshot",
+        Some(&json!({"input": {}})),
+        Duration::from_secs(5),
+    )?;
+    let text = response
+        .get("output")
+        .and_then(|v| v.get("text"))
+        .and_then(Value::as_str)
+        .context("plugin RPC returned no native snapshot")?;
+    let value: Value = serde_json::from_str(text).context("parse native snapshot")?;
+    let tools = value
+        .get("tools")
+        .and_then(Value::as_array)
+        .context("native snapshot has no tools array")?;
+    let skills = value
+        .get("skills")
+        .and_then(Value::as_array)
+        .context("native snapshot has no skills array")?;
+    Ok((parse_tool_array(tools), parse_skill_array(skills)))
+}
+
+/// Effective policy statements from the native `/api/config` entries, in
+/// precedence order (includes managed/Console-derived documents when exposed).
+pub fn effective_policies() -> Result<Vec<Policy>> {
+    let response = api("GET", "/api/config", None, Duration::from_secs(5))?;
+    parse_config_policies(&response)
+}
+
+fn parse_config_policies(response: &Value) -> Result<Vec<Policy>> {
+    let entries = response
+        .as_array()
+        .context("effective config response is not an array")?;
+    let mut policies = Vec::new();
+    for entry in entries {
+        if entry.get("type").and_then(Value::as_str) != Some("document") {
+            continue;
+        }
+        if let Some(info) = entry.get("info") {
+            crate::inventory::collect_policies(info, &mut policies);
+        }
+    }
+    Ok(policies)
+}
+
+fn parse_skill_snapshot(response: &Value) -> Result<Vec<NativeSkill>> {
+    let text = response
+        .get("output")
+        .and_then(|v| v.get("text"))
+        .and_then(Value::as_str)
+        .context("plugin RPC returned no skill snapshot")?;
+    let value: Value = serde_json::from_str(text).context("parse native skill snapshot")?;
+    let items = value
+        .as_array()
+        .or_else(|| value.get("data").and_then(Value::as_array))
+        .context("native skill snapshot is not an array")?;
+    Ok(parse_skill_array(items))
+}
+
+fn parse_skill_array(items: &[Value]) -> Vec<NativeSkill> {
+    items
+        .iter()
+        .filter_map(|item| {
+            Some(NativeSkill {
+                id: item.get("id")?.as_str()?.to_string(),
+                name: item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                description: item
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                autoinvoke: item
+                    .get("autoinvoke")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
+                path: item
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                content_chars: item
+                    .get("content_chars")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as usize,
+            })
+        })
+        .collect()
+}
+
 fn parse_tool_snapshot(response: &Value) -> Result<Vec<NativeTool>> {
     let text = response
         .get("output")
@@ -304,7 +413,11 @@ fn parse_tool_snapshot(response: &Value) -> Result<Vec<NativeTool>> {
     let items = value
         .as_array()
         .context("native tool snapshot is not an array")?;
-    Ok(items
+    Ok(parse_tool_array(items))
+}
+
+fn parse_tool_array(items: &[Value]) -> Vec<NativeTool> {
+    items
         .iter()
         .filter_map(|item| {
             Some(NativeTool {
@@ -318,9 +431,14 @@ fn parse_tool_snapshot(response: &Value) -> Result<Vec<NativeTool>> {
                     .get("namespace")
                     .and_then(Value::as_str)
                     .map(str::to_string),
+                description_chars: item
+                    .get("description_chars")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as usize,
+                input_chars: item.get("input_chars").and_then(Value::as_u64).unwrap_or(0) as usize,
             })
         })
-        .collect())
+        .collect()
 }
 
 fn parse_model_ref(model: &str) -> Result<Value> {
@@ -809,5 +927,66 @@ exit 7
         assert_eq!(tools[1].namespace, None);
 
         assert!(parse_tool_snapshot(&json!({"output": {}})).is_err());
+    }
+
+    #[test]
+    fn parses_plugin_skill_snapshot() {
+        let response = json!({
+            "output": {
+                "text": "[{\"id\":\"opencode\",\"name\":\"OpenCode\",\"description\":\"built in\",\"autoinvoke\":true,\"path\":\"skill://opencode/SKILL.md\",\"content_chars\":12}]"
+            }
+        });
+        let skills = parse_skill_snapshot(&response).unwrap();
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].id, "opencode");
+        assert_eq!(skills[0].path, "skill://opencode/SKILL.md");
+        assert!(skills[0].autoinvoke);
+
+        // Tolerate the raw `{location, data}` wrapper as well.
+        let response = json!({
+            "output": {
+                "text": "{\"data\":[{\"id\":\"team:deploy\",\"path\":\"skill://team:deploy/SKILL.md\"}]}"
+            }
+        });
+        let skills = parse_skill_snapshot(&response).unwrap();
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].id, "team:deploy");
+        assert_eq!(skills[0].name, "");
+        assert!(skills[0].autoinvoke);
+        assert!(parse_skill_snapshot(&json!({"output": {}})).is_err());
+    }
+
+    #[test]
+    fn parses_effective_config_policies_in_order() {
+        let response = json!([
+            {
+                "type": "document",
+                "path": "/p/config",
+                "info": {
+                    "policies": [
+                        {"action": "skill.use", "resource": "team:*", "effect": "deny"},
+                        {"action": "skill.use", "resource": "team:deploy", "effect": "allow"}
+                    ]
+                }
+            },
+            {"type": "directory", "path": "/p"},
+            {
+                "type": "document",
+                "info": {
+                    "experimental": {
+                        "policies": [
+                            {"action": "mcp.use", "resource": "*", "effect": "deny"}
+                        ]
+                    }
+                }
+            }
+        ]);
+        let policies = parse_config_policies(&response).unwrap();
+        assert_eq!(policies.len(), 3);
+        assert_eq!(policies[0].resource, "team:*");
+        assert_eq!(policies[1].resource, "team:deploy");
+        assert_eq!(policies[2].action, "mcp.use");
+        assert_eq!(policies[2].resource, "*");
+        assert!(parse_config_policies(&json!({})).is_err());
     }
 }

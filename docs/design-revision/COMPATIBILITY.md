@@ -100,7 +100,22 @@ other auto-loaded plugins in `~/.config/opencode/plugins/` (`graphify.js`,
   `{"output":{"text":"..."}}`.
 - `ctx.tool.list()` at call time (not during `setup`) includes MCP tools with
   `options.namespace` set to the server name — verified with a local MCP
-  server. This is the native tool snapshot used by `scan --native`.
+  server. Plugin tool groups also carry namespaces (`browser`, `browser.cpu`,
+  `automation`, `machine`, `opencode.session`, ...); core `opencode` namespaces
+  are skipped by the inventory. This is the native tool snapshot used by
+  `scan --native`.
+- `ctx.skill.list()` returns `{location, data}` with the effective skills
+  (roots, explicit sources, catalogs, MCP skills such as `<server>:<skill>` and
+  embedded skills whose path is `skill://...`). The plugin's `snapshot` RPC
+  returns both effective tools and skills in one call.
+- `ctx.tool.list()` exposes each tool's description and input schema. The
+  plugin reports `description_chars`/`input_chars`, and native namespace
+  groups use `chars/4` (floor 120) as a rough description+schema token cost.
+- `/api/config` returns the effective config entries (`{type:"document", path?,
+  info}` and directories) in precedence order, including policy statements.
+  `scan --native` reads `policies`/`experimental.policies` from these entries
+  (managed/Console-derived documents when exposed) and caches them so policy
+  blocks are visible without relying only on local config files.
 - The GUI manifest `./gui-experimental` → `gui/plugin.toml` is validated by the
   server's plugin loader. Actual on-screen loading still needs the desktop app
   and its approval step.
@@ -148,9 +163,9 @@ other auto-loaded plugins in `~/.config/opencode/plugins/` (`graphify.js`,
 | `mcp.servers` + `disabled` | V2 documented shape | Confirmed shape in live config | Strict runtime already writes this shape; keep |
 | Legacy direct `mcp` block | Deprecated path | Still parsed (fallback) | Keep fixtures/normalisation until user config migrates |
 | MCP protocol | Advisory says native layer probes 2026-07-28 | **2026-07-28** (Code Mode/pooling supported) | ocstudio probes/serves 2026-07-28 (older versions negotiate); done 2026-12-20 |
-| App/client MCP servers | Present with desktop | `opencode_console` = 25 tools, not in config | `scan --native` + plugin RPC `tools` merge unknown namespaces (auto-enrichment in apply/launch remains) |
+| App/client MCP servers | Present with desktop | `opencode_console` = 25 tools, not in config | `scan --native` + plugin RPC `snapshot` merge namespace groups into a cached native snapshot; ordinary scans/apply/launch read the cache |
 | Policies / Console hard bounds | Documented | Present (no local `policies` key today) | Local `policies` + `experimental.policies` parsed and marked `policy_denied`; Console delivery not visible locally |
-| Explicit `skills` sources, MCP skills, autoinvoke | V2 documented | Supported natively | Explicit paths scanned, URLs warned, advertised/autoinvoke budget applied; MCP skills remain |
+| Explicit `skills` sources, MCP skills, autoinvoke | V2 documented | Supported natively | Explicit paths scanned, URLs warned; native snapshot covers MCP/catalog/embedded skills; advertised/autoinvoke budget applied |
 
 ## 7. Open probes (before/while implementing P0)
 
@@ -170,3 +185,16 @@ other auto-loaded plugins in `~/.config/opencode/plugins/` (`graphify.js`,
    the strict-mode credential strategy (P0.4) without copying secrets.
    **Resolved:** config/data are separate roots; strict runtime strips literal
    credentials and keeps references/the data-dir auth store.
+
+## 8. Legacy direct `mcp` block migration plan
+
+- The scanner keeps reading both `mcp.servers` (current) and direct
+  `mcp.<name>` entries (legacy), marking the latter `legacy` and warning in
+  `doctor`. Both shapes normalise into the same inventory `Server` rows.
+- ocstudio never rewrites the user's global MCP configuration implicitly.
+  Migration is a user/native action: move `mcp.<name>` entries under
+  `mcp.servers.<name>` (V2 shape) with `disabled` where appropriate.
+- Managed MCP exports already write the `mcp.servers` shape through the
+  comment-preserving `config_edit` path.
+- Keep the legacy fixtures/tests until the user's config has no direct `mcp*`
+  entries; the doctor warning is the signal to migrate.

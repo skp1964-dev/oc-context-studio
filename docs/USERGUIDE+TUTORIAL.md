@@ -576,6 +576,14 @@ file); `register-desktop` is a deprecated alias that registers the same entry.
 `ocstudio-cli plugin doctor` validates the package and reports binary
 discoverability.
 
+`ocstudio-cli scan --native` refreshes the cached native snapshot
+(`~/.config/ocstudio/native-snapshot.json`) from the running plugin: effective
+tools (including app/client MCP servers and plugin tool groups) and effective
+skills (MCP `<server>:<skill>`, catalog and embedded `skill://` skills).
+Ordinary scans and profile/apply rule generation read that cache for up to a
+week, so resources that never appear in config are still covered by profile
+rules.
+
 ```sh
 ocstudio-cli plugin register-opencode
 ocstudio-cli plugin status            # what's registered and where
