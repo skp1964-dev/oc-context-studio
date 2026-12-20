@@ -22,7 +22,7 @@ The `debian/` directory is a native `3.0` package built with debhelper 13:
 ```
 debian/control                 build and runtime dependencies
 debian/rules                   cargo build/test, install binaries, desktop, icon
-debian/changelog               version 0.1.0, distribution unstable
+debian/changelog               version 0.1.1, distribution unstable
 debian/copyright               DEP-5, MIT
 debian/source/format           3.0 (native)
 debian/*.manpages, *.1         man pages for ocstudio-cli and ocstudio
@@ -127,7 +127,7 @@ Two publish paths:
    is unset, skips versions already on npm (safe re-runs), and publishes with
    `--access public --provenance`. The checked-out tag's tree must contain the
    package with a matching version: the historical `v0.1.0` tag predates the
-   package, so 0.1.0 went out via path 2.
+   package, so the first tag-driven npm publish is `v0.1.1`.
 2. **Manual dispatch, no tag** — `.github/workflows/publish-npm.yml` publishes
    the package from the selected branch (pre-releases, retries, testing the CI
    path). Same three-version agreement check and idempotent skip:
@@ -156,14 +156,16 @@ Three files must agree with the tag (and with each other):
 - `Cargo.toml` → `[workspace.package] version`
 - `debian/changelog` → `oc-context-studio (<version>) unstable; urgency=medium`
 - `plugins/ocstudio/package.json` → the npm plugin package version
+- `plugins/ocstudio/gui/plugin.toml` → the Desktop GUI part version (tracks
+  the package; CI does not check it)
 
 Release procedure:
 
 ```sh
 # 1. bump
-sed -i 's/^version = "0.1.0"/version = "0.2.0"/' Cargo.toml
+sed -i 's/^version = "0.1.1"/version = "0.2.0"/' Cargo.toml
 dch -v 0.2.0 "Describe the change"        # or edit debian/changelog by hand
-sed -i 's/"version": "0.1.0"/"version": "0.2.0"/' plugins/ocstudio/package.json
+sed -i 's/"version": "0.1.1"/"version": "0.2.0"/' plugins/ocstudio/package.json
 cargo build --release --locked            # refresh Cargo.lock
 
 # 2. verify locally
@@ -188,7 +190,7 @@ not `0.2.0-1`). If you move to a non-native format later, switch
 If a tag was pushed without the workflow, or the run failed:
 
 ```sh
-gh workflow run release.yml -f tag=v0.1.0
+gh workflow run release.yml -f tag=v0.1.1
 gh run watch
 ```
 

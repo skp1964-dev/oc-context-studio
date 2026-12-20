@@ -137,7 +137,7 @@ jobs:
           set -euo pipefail
           VERSION="${{ steps.vars.outputs.version }}"
           if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
-            echo "::error::NODE_AUTH_TOKEN repository secret is not set; add the npm fine-grained token before the next tag/dispatch" >&2
+            echo "::error::NODE_AUTH_TOKEN repository secret is not set; add the npm Automation token before the next tag/dispatch" >&2
             exit 1
           fi
           PKG_NAME=$(node -p "require('./package.json').name")

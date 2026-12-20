@@ -1,3 +1,19 @@
+oc-context-studio (0.1.1) unstable; urgency=medium
+
+  * OpenCode plugin package (ocstudio-plugin): server commands and RPC,
+    experimental Desktop GUI part; managed with native opencode plugin.
+  * Native-first skill and MCP onboarding; the studio library is now a
+    provenance catalog.
+  * Native context comparison: fast estimate vs live session usage.
+  * MCP stdio server with an opt-in read-only agent tool catalog.
+  * Session-aware launcher: OpenCode Rune target, visible terminal,
+    native profile-agent switching and experimental overlays.
+  * CLI: dynamic completions, per-profile model display, HTTP skill
+    catalogs and global MCP export.
+  * GUI: editable model picker with connection test and recents.
+
+ -- skp1964-dev <294555602+skp1964-dev@users.noreply.github.com>  Sun, 20 Dec 2026 12:50:00 +0800
+
 oc-context-studio (0.1.0) unstable; urgency=medium
 
   * Initial release.
