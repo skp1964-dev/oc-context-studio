@@ -185,3 +185,43 @@ owner-dependent behavior changes.
 - **P1-D7:** `Profile::window_warning` is used by CLI launch and the GUI launcher
   (red label + status warning); doctor/budget show native-window hints. No
   silent profile mutation.
+
+### Post-P1 verification sweep (2026-12-20)
+
+Final quality-gate and contract sweep after P1 implementation; no behaviour
+changes beyond the two hygiene fixes below.
+
+- **Quality gates green.** `cargo fmt --all -- --check`, `cargo clippy
+  --workspace --all-targets --locked -- -D warnings`, `cargo test` (93 core +
+  3 GUI) and `cargo build --release` all pass. Two clippy errors under the
+  current Rust toolchain were fixed: `sort_by(|a, b| b.tokens.cmp(&a.tokens))`
+  in the CLI compare output became `sort_by_key(|a| std::cmp::Reverse(a.tokens))`
+  (stable, same semantics). Unused dependencies `walkdir` and `regex` were
+  removed from `crates/core` (verified unused across all crates); `Cargo.lock`
+  regenerated offline (deletions only).
+- **Contract scripts pass against dev-1500:** `library-contract.sh`,
+  `context-contract.sh`, `agent-contract.sh` (with the dev binary) and
+  `plugin-contract.sh` (features gui,rpc,server; 121 skills; 91 tools; 10
+  models).
+- **CLI smoke tests pass:** `scan`, `models`, `completions bash`, `skill list`,
+  `mcp list` and `doctor` (info-level findings only: shadowed skill ids and
+  long descriptions).
+- **Live-service verification (sandbox workaround).** The DSH sandbox mounts the
+  host filesystem read-only (`bwrap --ro-bind / /`, `--unshare-pid`), so any
+  OpenCode invocation fails opening `~/.local/share/opencode/log/opencode.log`
+  unless the XDG roots are redirected to a writable temp dir. With
+  `XDG_{DATA,STATE,CACHE}_HOME` redirected and a copy of the live service's
+  `service.json`, the CLI reaches the running dev-1500 service over
+  127.0.0.1 (the network is not namespaced): `projects` and `sessions` pass,
+  and the owner's "work (profile)" session is confirmed running under the
+  generated agent `ocstudio-work` — the P1 native-agent migration is verified
+  against the live service. Apply/launch/unapply lifecycle was not re-run
+  against the live service (writes outside the workspace need escalation;
+  `agent-contract.sh` already covers those semantics on an isolated server).
+- **Probe §7.2 closed** (see COMPATIBILITY.md): on dev-1500 `plugin list` and
+  `plugin list --builtin` (via `--server` + `OPENCODE_PASSWORD`, or
+  `--standalone`) return "No plugins found" with an empty config — no
+  built-in server plugin ids are exposed through that surface.
+- Still owner-dependent: the interactive Desktop GUI-part approval check
+  (probe §7.3), npm publish of the plugin package (P1-D5 deferred), and the
+  P2 scope.

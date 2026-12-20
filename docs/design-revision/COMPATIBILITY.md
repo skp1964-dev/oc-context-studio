@@ -202,8 +202,17 @@ other auto-loaded plugins in `~/.config/opencode/plugins/` (`graphify.js`,
    above and for contract tests (advisory §7). **Done from temp downloads
    (2026-12-20).**
 2. `opencode plugin list --builtin` against a running isolated server, to
-   record built-in server plugin ids. **Still open** (the plugin list endpoint
-   was probed; the CLI subcommand needs a reachable service).
+   record built-in server plugin ids. **Done (2026-12-20, dev-1500).** The
+   `plugin list` CLI needs a reachable server: point it with `--server
+   http://127.0.0.1:<port>` + `OPENCODE_PASSWORD` (the password the server
+   prints at startup), or run it with `--standalone` (private server, no
+   background service). With an empty isolated config both `plugin list` and
+   `plugin list --builtin` return **"No plugins found"** — dev-1500 exposes no
+   built-in server plugin ids through this surface, so there is nothing to
+   enumerate or guard against here. (Note: the DSH sandbox runs OpenCode under
+   `bwrap --unshare-pid`, so a CLI that falls back to the managed background
+   service collides with the host service on its fixed port; the isolated
+   `--server`/`--standalone` forms avoid that and are the contract-test path.)
 3. Verify Desktop GUI-part load + confirmation flow with a minimal local
    plugin directory (`plugins` array or `~/.config/opencode/plugins`), using
    a temp config. **Server-side manifest validation verified**; interactive
