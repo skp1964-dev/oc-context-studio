@@ -70,6 +70,147 @@ uses `curl`. Packaging and releases are covered in `docs/PACKAGING.md`.
 
 Remove autostart later with `make uninstall-autostart`.
 
+### Full stack: OpenCode + OC Context Studio (normal use)
+
+OC Context Studio sits next to OpenCode; a daily-driver machine needs four
+parts, installed in this order (procedure verified end-to-end 2026-12-20 on
+OpenCode `0.0.0-dev-1500`):
+
+1. **OpenCode Desktop** (system package):
+
+   ```sh
+   sudo apt install ./opencode-desktop-linux-amd64.dev-<build>.deb
+   ```
+
+2. **OpenCode TUI** (user install). The official installer pins a version —
+   the dev feed hosts dev builds — and `--no-modify-path` skips the shell-rc
+   edit (drop it to let the installer add `~/.opencode/bin` to `PATH`):
+
+   ```sh
+   curl -fsSL https://opencode.ai/install | bash -s -- \
+     --version 0.0.0-dev-<build> --no-modify-path
+   ln -sf ~/.opencode/bin/opencode ~/.local/bin/opencode   # onto an existing PATH dir
+   ```
+
+3. **OC Context Studio** — the release `.deb`/tarball, or `make install` from
+   this repository as above, plus `make install-desktop` / `make install-autostart`
+   as wanted.
+
+4. **Plugin registration** through the native management path:
+
+   ```sh
+   opencode plugin add ocstudio-plugin
+   ```
+
+   Then make sure the entry in `~/.config/opencode/opencode.json(c)` points at
+   the installed CLI. Detection order: `options.ocsBin` → `OCSTUDIO_CLI_BIN` →
+   legacy `OCSTUDIO_BIN` → `PATH`:
+
+   ```json
+   {
+     "plugins": [
+       { "package": "ocstudio-plugin",
+         "options": { "ocsBin": "/home/me/.local/bin/ocstudio-cli" } }
+     ]
+   }
+   ```
+
+Verify the stack:
+
+```sh
+opencode plugin list        # ocstudio-plugin present
+ocstudio-cli plugin status  # registered, ocsBin resolved
+ocstudio-cli plugin doctor  # package layout
+```
+
+End-to-end check against a live service (optional):
+
+```sh
+(opencode serve >/tmp/oc-serve.log 2>&1 &) ; sleep 3
+ocstudio-cli projects       # authenticates against the running service
+pkill -f "opencode serve"
+```
+
+Notes:
+
+- A running OpenCode service/Desktop keeps whatever plugins it loaded at
+  start — restart it after registering or updating the plugin.
+- `opencode serve` can print the local service password; never paste or
+  commit its output. `~/.config/opencode/service.json` (0600) stores it;
+  deleting the file makes the next start generate a fresh password.
+- Package installs and reinstalls do not touch `~/.config/opencode` (config,
+  auth, plugin registration) or `~/.local/share/opencode` (state, sessions).
+- Shells spawned by AppImage-wrapped agent harnesses inherit `APPIMAGE`,
+  `APPDIR`, `ARGV0` and `OWD` pointing into the harness; unset them before
+  invoking opencode/ocstudio: `env -u APPIMAGE -u APPDIR -u ARGV0 -u OWD <cmd>`.
+
+### Further-development setup
+
+Everything above, plus:
+
+- Rust 1.81+ and the GUI libraries (X11/Wayland + OpenGL); `curl` for remote
+  MCP measurement. Node.js/npm only for plugin-package work and publishing.
+- Isolate state while experimenting — never test against real sessions or
+  the global config without explicit intent:
+
+  ```sh
+  OCSTUDIO_HOME=/tmp/ocstudio-test ./target/release/ocstudio-cli profile new x --preset lean
+  OPENCODE_CONFIG_DIR=/tmp/fake-config ./target/release/ocstudio-cli scan
+  ```
+
+- The plugin package is plain JS (`plugins/ocstudio/`). For the development
+  loop, register the package **directory** directly in the `plugins` array —
+  the native manager handles npm/Git specs, not local paths (PLUGINS.md §2):
+
+  ```json
+  { "package": "/abs/path/to/plugins/ocstudio",
+    "options": { "ocsBin": "/home/me/.local/bin/ocstudio-cli" } }
+  ```
+
+  Edits need no build step; restart the OpenCode service/Desktop to reload.
+  `ocstudio-cli plugin register-opencode` writes the same entry through the
+  validated, backed-up editor.
+
+- Contract scripts exercise the installed surfaces against stable and dev
+  OpenCode:
+
+  ```sh
+  scripts/plugin-contract.sh /usr/share/opencode-dev/opencode-cli dev-1500
+  scripts/agent-contract.sh target/release/ocstudio-cli /usr/share/opencode-dev/opencode-cli dev-1500
+  scripts/library-contract.sh target/release/ocstudio-cli
+  scripts/context-contract.sh target/release/ocstudio-cli
+  ```
+
+  `PLUGIN_CONTRACT_PKG` points `plugin-contract.sh` at an installed package
+  copy (npm cache or local directory) instead of the working tree.
+
+### Recommended development flow
+
+1. Keep changes small, testable and reversible; record design decisions in
+   `docs/design-revision/` or `PLAN.md` before large ones.
+2. Quality gates first:
+
+   ```sh
+   cargo fmt --all -- --check
+   cargo clippy --workspace --all-targets --locked -- -D warnings
+   cargo test
+   ```
+
+3. `cargo build --release`, then `make install` (plus desktop/autostart when
+   the surface changed).
+4. Run the contract scripts above against stable **and** dev OpenCode.
+5. GUI changes need a display: launch, confirm the window
+   (`xwininfo -root -tree | grep "OC Context Studio"`), screenshot layout
+   changes. `cargo build` alone is not enough.
+6. Plugin-package changes: iterate through the local-path entry, then
+   validate the packaged copy with `PLUGIN_CONTRACT_PKG` before publishing.
+7. Releases: one version in `Cargo.toml`, `debian/changelog`,
+   `plugins/ocstudio/package.json` and the `v*` tag; CI builds the assets and
+   publishes the npm package (`docs/PACKAGING.md`; manual dispatch:
+   `publish-npm.yml`).
+8. Never commit `target/`, `~/.config/ocstudio`, private profile names, or
+   secrets in logs, commits or docs.
+
 ## 2. Concepts
 
 | Term | Meaning |
