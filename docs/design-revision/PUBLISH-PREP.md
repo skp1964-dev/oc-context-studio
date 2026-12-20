@@ -91,23 +91,44 @@
     2FA-for-publish), unless the account enables "disallow bypassing
     through automation tokens" — then no token works and that setting must
     come off first. Re-dispatch after the secret is updated; the workflow
-    is idempotent.
+     is idempotent.
+5. **v0.1.1 tag run; 2FA disabled mid-flight; new error ENEEDAUTH.**
+   Bump `f34e5f4` ("release: v0.1.1": Cargo.toml/lock, changelog, plugin
+   package.json, plugin.toml, workflow error strings, docs) tagged
+   `v0.1.1` and pushed ~12:49 SGT. Run 50582710649 (tag-driven
+   release.yml) was green through "Publish GitHub release" —
+   [v0.1.1](https://github.com/skp1964-dev/oc-context-studio/releases/tag/v0.1.1)
+   is live with all ten assets. The owner disabled npm 2FA ~12:54 SGT,
+   before the npm step ran (12:56:30 SGT), hoping the existing secret
+   would now pass. It did not: **ENEEDAUTH** ("need auth … requires you
+   to be logged in") — the registry rejected the fine-grained token
+   outright. The secret is unchanged since 04:11:43Z, and the same token
+   *authenticated* before the disable (attempt 4: EOTP, provenance signed
+   to sigstore). The only account-side change in between was the 2FA
+   disable, so disabling 2FA appears to have invalidated the existing
+   token (npm docs could not be consulted — the search endpoint returned
+   402). No partial package state; registry still 404. A **new** token
+   plus secret update is required, then re-run the failed job.
 
 ## Owner actions remaining
 
-1. **Replace the npm token (blocking the first publish).** The fine-grained
-   token set 2026-12-20 does not satisfy the account's 2FA-for-publish rule
-   (CI run 50580649922, EOTP; provenance still worked). At npmjs.com →
-   Access Tokens create a classic **Automation** token and update the
-   secret: `gh secret set NODE_AUTH_TOKEN -R skp1964-dev/oc-context-studio`.
-   If "disallow bypassing through automation tokens" is enabled on the
-   account, turn it off first (keeping 2FA for login) or no CI token can
-   publish.
-2. **Re-dispatch the first publish.** `gh workflow run publish-npm.yml -R
-   skp1964-dev/oc-context-studio --ref main`, then verify
-   `npm view ocstudio-plugin` and the provenance on the package access
-   page. The `v0.1.0` tag predates the package (attempt log item 3);
-   never dispatch release.yml for it.
+1. **Create a fresh npm token and update the secret (blocking publish).**
+   Disabling 2FA invalidated the token set earlier on 2026-12-20 (attempt
+   log item 5: ENEEDAUTH). At npmjs.com → Access Tokens create a new
+   token — recommend the classic **Automation** type so CI keeps working
+   if 2FA is re-enabled later; while 2FA is off any read+write token
+   works — and update the secret in the GitHub UI or via
+   `gh secret set NODE_AUTH_TOKEN -R skp1964-dev/oc-context-studio`.
+   If 2FA is re-enabled later, keep "disallow bypassing through
+   automation tokens" **off**, or the Automation token will fail to
+   publish as well.
+2. **Re-run the v0.1.1 publish.** `gh run rerun 50582710649 -R
+   skp1964-dev/oc-context-studio --failed` (idempotent: the GitHub
+   release step clobbers, the npm step skips versions already on npm;
+   ~7 min with warm cache). Then verify `npm view ocstudio-plugin`
+   (expect 0.1.1) and the provenance on the package access page. The
+   plugin package ships in 0.1.1, so the `v0.1.0` dispatch caveat
+   (item 3) no longer applies to it.
 3. **Future versions.** Bump the three versions together, tag, push — the
    Release workflow publishes npm with the tag-driven run (same secret).
 
