@@ -78,19 +78,38 @@
 4. **Route: manual CI publish.** New `.github/workflows/publish-npm.yml`
    (workflow_dispatch, branch-based, no tag): verifies the three versions
    agree, skips versions already on npm, publishes with
-   `--access public --provenance`. Dispatched from `main` for 0.1.0
-   (owner-delegated). Result recorded below after the run.
+    `--access public --provenance`. Dispatched from `main` for 0.1.0
+    (owner-delegated).
+    **Result (run 50580649922, 2026-12-20): failed with EOTP.** From `main`
+    (`8b5b39f`) the workflow passed the version check, packaged the tarball
+    (6 files, 6.2 kB) and signed provenance to the transparency log
+    (sigstore logIndex 4503123724), but the registry rejected the publish:
+    the account's 2FA-for-publish rule is not satisfied by the
+    fine-grained `NODE_AUTH_TOKEN`. The package was not created (registry
+    404 afterwards; no partial state). The token must be replaced with a
+    classic **Automation** token (npm's CI type, which bypasses
+    2FA-for-publish), unless the account enables "disallow bypassing
+    through automation tokens" — then no token works and that setting must
+    come off first. Re-dispatch after the secret is updated; the workflow
+    is idempotent.
 
 ## Owner actions remaining
 
-1. ~~**npm account + token**~~ — done 2026-12-20: fine-grained token with
-   read+write package permission, scoped to `ocstudio-plugin`.
-2. ~~**Repository secret**~~ — done 2026-12-20: `NODE_AUTH_TOKEN` set on
-   `skp1964-dev/oc-context-studio`.
-3. ~~**First publish**~~ — 0.1.0 goes out via `publish-npm.yml` dispatched
-   from `main` (the `v0.1.0` tag predates the package; see the attempt log).
-   Future versions: bump the three versions together, tag, push — the
-   Release workflow publishes npm with the tag-driven run.
+1. **Replace the npm token (blocking the first publish).** The fine-grained
+   token set 2026-12-20 does not satisfy the account's 2FA-for-publish rule
+   (CI run 50580649922, EOTP; provenance still worked). At npmjs.com →
+   Access Tokens create a classic **Automation** token and update the
+   secret: `gh secret set NODE_AUTH_TOKEN -R skp1964-dev/oc-context-studio`.
+   If "disallow bypassing through automation tokens" is enabled on the
+   account, turn it off first (keeping 2FA for login) or no CI token can
+   publish.
+2. **Re-dispatch the first publish.** `gh workflow run publish-npm.yml -R
+   skp1964-dev/oc-context-studio --ref main`, then verify
+   `npm view ocstudio-plugin` and the provenance on the package access
+   page. The `v0.1.0` tag predates the package (attempt log item 3);
+   never dispatch release.yml for it.
+3. **Future versions.** Bump the three versions together, tag, push — the
+   Release workflow publishes npm with the tag-driven run (same secret).
 
 ## Pre-publish verification (remaining)
 

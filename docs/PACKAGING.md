@@ -138,13 +138,16 @@ Two publish paths:
    ```
 
 Auth: the npm account enforces 2FA for publish. The `NODE_AUTH_TOKEN`
-fine-grained token (package write permission, 2FA bypass) is the supported
-credential; it lives only in the repository secret, never in chat, logs or
-commits. A local `npm publish --access public` from `plugins/ocstudio` works
-only as an interactive-terminal fallback — the npm CLI's browser-auth flow
-does not complete from a non-interactive shell (EOTP), and the account's
-2FA prompt cannot be answered there. Local publishes also carry no
-provenance (that needs CI/OIDC).
+repository secret must hold a token that satisfies that rule: the classic
+**Automation** token type is the one that works from CI (it bypasses
+2FA-for-publish; the fine-grained token tried on 2026-12-20 failed with
+EOTP in CI). If the account enables "disallow bypassing through automation
+tokens", no token bypasses — CI publish then requires that setting to be
+turned off. The token lives only in the repository secret, never in chat,
+logs or commits. A local `npm publish --access public` from
+`plugins/ocstudio` works only as an interactive-terminal fallback — the
+npm CLI's browser-auth flow does not complete from a non-interactive shell
+(EOTP), and local publishes carry no provenance (that needs CI/OIDC).
 
 ## Versioning
 

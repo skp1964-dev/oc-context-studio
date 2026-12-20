@@ -589,11 +589,12 @@ gh workflow run publish-npm.yml -R skp1964-dev/oc-context-studio
 gh run watch
 ```
 
-Both paths need the `NODE_AUTH_TOKEN` repository secret (an npm fine-grained
-token with package write permission). The npm account enforces 2FA, so a
-local `npm publish` is an interactive-terminal fallback only — from a
-non-interactive shell it fails with EOTP. CI publishes carry provenance;
-local ones do not. Full procedure: [PACKAGING.md](PACKAGING.md), the npm
+Both paths need the `NODE_AUTH_TOKEN` repository secret holding an npm
+token that satisfies the account's 2FA-for-publish rule — the classic
+**Automation** type is the one that works from CI (the fine-grained token
+tried on 2026-12-20 failed with EOTP). A local `npm publish` is an
+interactive-terminal fallback only; CI publishes carry provenance, local
+ones do not. Full procedure: [PACKAGING.md](PACKAGING.md), the npm
 package section.
 
 ## 7. CLI reference
