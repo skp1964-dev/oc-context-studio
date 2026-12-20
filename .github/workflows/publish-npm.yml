@@ -52,7 +52,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
-            echo "::error::NODE_AUTH_TOKEN repository secret is not set; add the npm Automation token first" >&2
+            echo "::error::NODE_AUTH_TOKEN repository secret is not set; add the npm token (fine-grained with publish permission) first" >&2
             exit 1
           fi
           PKG_NAME=$(node -p "require('./package.json').name")

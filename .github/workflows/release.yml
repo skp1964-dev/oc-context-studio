@@ -137,7 +137,7 @@ jobs:
           set -euo pipefail
           VERSION="${{ steps.vars.outputs.version }}"
           if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
-            echo "::error::NODE_AUTH_TOKEN repository secret is not set; add the npm Automation token before the next tag/dispatch" >&2
+            echo "::error::NODE_AUTH_TOKEN repository secret is not set; add the npm token (fine-grained with publish permission) before the next tag/dispatch" >&2
             exit 1
           fi
           PKG_NAME=$(node -p "require('./package.json').name")
@@ -145,5 +145,9 @@ jobs:
             echo "$PKG_NAME@$VERSION is already on npm; skipping"
             exit 0
           fi
-          npm publish --access public --provenance
+          # npm does not read NODE_AUTH_TOKEN itself; wire it into an .npmrc
+          # (what actions/setup-node's registry-url does in publish-npm.yml).
+          NPMRC="${RUNNER_TEMP}/npm-publish.npmrc"
+          echo "//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}" > "$NPMRC"
+          npm publish --access public --provenance --userconfig="$NPMRC"
           echo "published $PKG_NAME@$VERSION with provenance"
