@@ -95,17 +95,29 @@ Current global config: 38 MCP definitions, 34 disabled. `work` profile: 228 skil
 
 ### Post-P1 installation migration (2026-12-20)
 
-The real installation has since been migrated: the installed package at
-`~/.local/share/ocstudio/plugins/ocstudio` is registered in the global
-`opencode.jsonc` with `ocsBin: ~/.local/bin/ocstudio-cli`; the legacy global
-`ocstudio` MCP entry was removed (37 MCP definitions remain, 34 disabled); the
-legacy studio library was migrated/cleared by `library project` (backup under
-`library/backups/`); and the stale `/usr/bin/ocs` plugin state is gone.
-`plugin doctor` and the legacy warnings are clean. The running service was
-reloaded: the plugin is active with server/RPC/GUI features, RPC `listProfiles`
-answers, and the legacy MCP entry is absent at runtime. Desktop panel
-display/approval is still an interactive check. The 2026-12-19 snapshot above is
-historical.
+The real installation has since been migrated twice. First pass: the locally
+installed package at `~/.local/share/ocstudio/plugins/ocstudio` was registered
+in the global `opencode.jsonc` with `ocsBin: ~/.local/bin/ocstudio-cli`; the
+legacy global `ocstudio` MCP entry was removed (37 MCP definitions remain, 34
+disabled); the legacy studio library was migrated/cleared by `library project`
+(backup under `library/backups/`); and the stale `/usr/bin/ocs` plugin state is
+gone. The service was reloaded then: the plugin was active with
+server/RPC/GUI features, RPC `listProfiles` answered, and the legacy MCP entry
+was absent at runtime.
+
+Second pass (same day): registration switched to the published npm package.
+The global `opencode.jsonc` now registers `ocstudio-plugin` through native
+`opencode plugin` management (npm-cache install) with the same
+`ocsBin: ~/.local/bin/ocstudio-cli`. The 0.1.0 `.deb` package and the old
+local install directory were removed, and the `work`/`lean` runtime configs
+were regenerated — invariant 10 keeps the global `plugins` entry, so profiles
+inherit the npm registration. `plugin status` reports the npm entry
+registered; `plugin doctor` still probes the removed local path and reports
+"package not found" there — cosmetic, the published-package GUI part is
+detected. An already-running OpenCode service keeps whatever plugin it loaded
+at start; a restart is needed for the npm plugin to take effect there.
+Desktop panel display/approval is still an interactive check. The 2026-12-19
+snapshot above is historical.
 
 ## Current implementation guidance
 

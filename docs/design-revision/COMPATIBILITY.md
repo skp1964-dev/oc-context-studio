@@ -146,12 +146,14 @@ other auto-loaded plugins in `~/.config/opencode/plugins/` (`graphify.js`,
   `scripts/plugin-contract.sh`, `scripts/agent-contract.sh` and
   `scripts/context-contract.sh` automate these probes.
 
-## 5. Local OpenCode state (post-P1 migration, 2026-12-20)
+## 5. Local OpenCode state (post-P1 migration and npm switch, 2026-12-20)
 
 - `~/.config/opencode/opencode.jsonc` top-level keys: `$schema`, `mcp`,
-  `model`, `permissions`, `plugins`, `providers`, `tool_output`. `plugins` now
-  contains the installed package
-  `/home/sysadmin/.local/share/ocstudio/plugins/ocstudio` with
+  `model`, `permissions`, `plugins`, `providers`, `tool_output`. `plugins`
+  first contained the installed package
+  `/home/sysadmin/.local/share/ocstudio/plugins/ocstudio`, and later the same
+  day the published npm package `ocstudio-plugin` (native `opencode plugin`
+  management, npm-cache install); both with
   `ocsBin: /home/sysadmin/.local/bin/ocstudio-cli`. `mcp.servers`: 37
   definitions, 34 disabled; the deprecated `ocstudio` MCP entry was removed.
   No `skills`/`policies`/`instructions` keys are present.
@@ -160,9 +162,17 @@ other auto-loaded plugins in `~/.config/opencode/plugins/` (`graphify.js`,
   `mcp.servers.ocstudio`. Backups are under
   `~/.config/opencode/backups/mcp-remove-*` and `register-plugin-*`.
 - Plugin state (`~/.config/ocstudio/plugin-state.json`) reports the plugin
-  registered globally with the installed package/CLI; the stale `/usr/bin/ocs`
-  value is gone. `plugin doctor` is clean (server/RPC/GUI package present,
-  contract 1.22, registered in the global config).
+  registered globally with the npm package/CLI; the stale `/usr/bin/ocs`
+  value is gone. `plugin status` is clean (registered, contract 1.22);
+  `plugin doctor` still probes the removed local package path and reports
+  "package not found" there — cosmetic, the published-package GUI part is
+  detected.
+- Later the same day the registration was sanitized: the 0.1.0 `.deb` package
+  (`dpkg -r oc-context-studio`) and the old local install directory
+  (`~/.local/share/ocstudio/`) were removed, four stale pre-switch
+  `unregister-plugin-*` backups were deleted, and the `work`/`lean` runtime
+  configs were regenerated (`ocstudio-cli apply`). The npm entry is the only
+  plugin registration left.
 - The legacy studio library entry was cleared by `library project`; its backup
   is under `~/.config/ocstudio/library/backups/legacy-*`. No native snapshot
   cache was present. Pre-migration evidence: `opencode_console` supplied
