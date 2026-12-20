@@ -167,6 +167,18 @@ with **E404** even with a perfectly valid token (observed 2026-12-20:
 the same secret authenticated fine on a rerun 27 minutes later). Wait a
 few minutes and re-run the failed job before touching the token.
 
+First-publish staging artifact: while npm creates a brand-new package
+name it also registers a `0.0.0-stage` placeholder version
+("Temporary package placeholder for staged publishing", no code,
+`"stub": true`, attributed to the publishing account). This is npm's
+own staging behavior — not an intruder, not a mispublish. The real
+version appears minutes later and takes the `latest` tag (observed
+2026-12-20: placeholder 06:45:49Z, `0.1.1` latest 06:47:06Z). The
+placeholder is inert (`latest` never points at it, installs resolve
+the real version) and cannot be removed on its own; leave it. Do not
+unpublish the whole package to get rid of it — within 72 hours that
+would also remove the real version and its provenance/trust setup.
+
 A local `npm publish --access public` from `plugins/ocstudio` works only
 as an interactive-terminal fallback — the npm CLI's browser-auth flow
 does not complete from a non-interactive shell (EOTP), and local
