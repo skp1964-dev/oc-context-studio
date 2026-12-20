@@ -62,6 +62,11 @@ ocstudio-plugin     one OpenCode plugin package: server + RPC + Desktop GUI
     in connections.
 - **Budget meter** shows fixed prompt vs the selected model window and warns
   before launch.
+- **Native comparison** — `ocstudio-cli compare PROFILE --session ID` shows the
+  estimate beside native context usage (window, prompt system/tools, Code
+  Mode/skill/MCP buckets, step usage and cache). `scan --native` also caches
+  model limit metadata, so `budget`/`doctor` can surface the native window and
+  `profile set --window auto` can adopt it.
 - **Doctor** flags V1 `enabled` fields, large catalogs, compatibility imports,
   duplicate IDs, long descriptions and a fixed prompt that cannot fit 32k.
 
@@ -134,7 +139,7 @@ ocstudio-cli profile new lean --preset lean
 ocstudio-cli profile new work --preset full
 ocstudio-cli budget work
 ocstudio-cli apply work                 # agent + runtime dir
-ocstudio-cli launch work                # private server, isolated config
+ocstudio-cli launch work                # native-agent session via the service
 ocstudio                       # or use the GUI
 ```
 
@@ -143,7 +148,7 @@ Selective edits:
 ```sh
 ocstudio-cli profile set work --add-skill kicad --add-mcp context7 --rm-mcp gi
 ocstudio-cli profile set work --window 32000 --model deepseek/deepseek-flash
-ocstudio-cli launch work -- --continue
+ocstudio-cli launch work --strict -- --continue   # legacy isolated runtime
 ```
 
 ## Data layout
@@ -152,15 +157,22 @@ ocstudio-cli launch work -- --continue
 ~/.config/ocstudio/
 ├── profiles/<name>.json        # profile definitions (yours, versionable)
 ├── measurements.json           # cached MCP instruction costs
+├── native-snapshot.json        # cached native tools/skills/policies/models (0600)
+├── library/catalog.json        # provenance of native installs (0600)
+├── library/backups/            # legacy migration backups
 └── runtime/<name>/
     ├── opencode.jsonc          # generated isolated config
     └── agents/<agent>.md       # generated agent for the private server
 
-~/.config/opencode/agents/ocstudio-<name>.md   # generated soft agent
+~/.config/opencode/agents/ocstudio-<name>.md   # generated native profile agent
+~/.config/opencode/skills/<id>/                # skills installed by onboarding
+~/.config/opencode/opencode.jsonc              # native MCP config (explicit onboarding edits)
 ```
 
-Generated files are named `ocstudio-*`; `ocstudio-cli revert <name>` removes them.
-Profiles themselves are never deleted unless you ask.
+Generated agents/runtime files are named `ocstudio-*`; `ocstudio-cli revert
+<name>` removes them. Profiles themselves are never deleted unless you ask.
+Legacy `library/skills/` and `library/mcp.json` are migration inputs only; run
+`ocstudio-cli library project` to copy them into native roots/config.
 
 ## How the context savings work
 
@@ -184,18 +196,19 @@ permissions:
 
 Broad denies first, allows last (last match wins). The plan separates:
 
-- **soft profile** = permissions only: instant, per-session, zero context, but
-  servers stay connected;
-- **hard profile** = generated `mcp.servers.*.disabled` + private server: also
-  saves connections, memory and startup time.
+- **native profile** = agent permissions: instant, per-session, zero context,
+  but servers stay connected;
+- **strict profile** = generated `mcp.servers.*.disabled` + private server:
+  also saves connections, memory and startup time.
 
 ## Safety
 
-- The quick-win pass that preceded this app wrote a backup of the previous
-  config to `~/.config/opencode/backups/<timestamp>/`.
+- Config edits write a timestamped backup under
+  `~/.config/opencode/backups/<label>-<timestamp>/`.
 - `runtime/` is generated; delete it freely.
-- The GUI never edits `opencode.jsonc` in place: it writes its own agent files
-  and runtime directories.
+- Normal apply/profile operations do not edit `opencode.jsonc`. Explicit
+  onboarding, migration, export and plugin registration use the validated
+  `config_edit` path; skill onboarding writes the native skills root.
 - `ocstudio-cli apply` is idempotent.
 
 ## Notes / limits

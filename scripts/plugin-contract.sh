@@ -152,9 +152,26 @@ import json, sys
 d = json.load(open(sys.argv[1]))
 text = d.get("output", {}).get("text")
 value = json.loads(text) if isinstance(text, str) else text
-if not isinstance(value, dict) or not isinstance(value.get("tools"), list) or not isinstance(value.get("skills"), list):
+if (
+    not isinstance(value, dict)
+    or value.get("version") != 1
+    or not isinstance(value.get("tools"), list)
+    or not isinstance(value.get("skills"), list)
+    or not isinstance(value.get("models"), list)
+):
     raise SystemExit(f"FAIL: RPC snapshot returned {d}")
-print("OK RPC snapshot:", len(value["tools"]), "tools,", len(value["skills"]), "skills")
+for model in value["models"]:
+    if not isinstance(model, dict) or not model.get("provider") or not model.get("id"):
+        raise SystemExit(f"FAIL: malformed model snapshot entry {model}")
+print(
+    "OK RPC snapshot:",
+    len(value["tools"]),
+    "tools,",
+    len(value["skills"]),
+    "skills,",
+    len(value["models"]),
+    "models",
+)
 PY
 
 echo "PASS: plugin contract ($version)"

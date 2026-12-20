@@ -990,6 +990,9 @@ impl App {
         };
 
         let inventory = self.inv.clone();
+        let launch_warning = selected_profile
+            .as_ref()
+            .and_then(|profile| profile.window_warning(&inventory));
         let (tx, rx) = std::sync::mpsc::channel();
         self.launch_rx = Some(rx);
         self.launching = true;
@@ -1013,7 +1016,7 @@ impl App {
                     args: &args,
                 };
                 let outcome = ops::execute_launch(&plan, &inventory)?;
-                Ok(match outcome {
+                let message = match outcome {
                     ops::LaunchOutcome::OpenedSession(id) => format!("Opened session {id}"),
                     ops::LaunchOutcome::CreatedSession(id) => {
                         let action = if request.mode == ops::LaunchMode::Fork {
@@ -1026,6 +1029,10 @@ impl App {
                     ops::LaunchOutcome::StrictLaunched(terminal) => {
                         format!("Started strict isolated session in {terminal}")
                     }
+                };
+                Ok(match launch_warning {
+                    Some(warning) => format!("{message} — warning: {warning}"),
+                    None => message,
                 })
             })()
             .map_err(|error| format!("{error:#}"));

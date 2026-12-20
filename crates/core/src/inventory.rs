@@ -14,7 +14,7 @@ pub const DEFAULT_MCP_TOKENS: usize = 120;
 /// It is deprecated in favour of the plugin and must not be selected by presets.
 pub const LEGACY_SELF_MCP: &str = "ocstudio";
 /// Version of the cached native tool/skill snapshot.
-pub const NATIVE_SNAPSHOT_VERSION: u32 = 3;
+pub const NATIVE_SNAPSHOT_VERSION: u32 = 4;
 /// Native snapshots older than this are ignored by ordinary scans.
 const NATIVE_SNAPSHOT_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 
@@ -65,6 +65,39 @@ pub struct NativeSkill {
     pub content_chars: usize,
 }
 
+/// Model metadata reported by the live native model catalog: provider/model
+/// identity plus the context/output limits used by the native context budget.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NativeModel {
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub context: usize,
+    #[serde(default)]
+    pub input: Option<usize>,
+    #[serde(default)]
+    pub output: usize,
+}
+
+impl NativeModel {
+    pub fn reference(&self) -> String {
+        format!("{}/{}", self.provider, self.id)
+    }
+
+    /// Match a profile model reference, ignoring an optional `#variant` suffix.
+    pub fn matches(&self, reference: &str) -> bool {
+        let base = reference
+            .split_once('#')
+            .map(|(base, _)| base)
+            .unwrap_or(reference);
+        self.reference() == base
+    }
+}
+
 fn default_true() -> bool {
     true
 }
@@ -84,6 +117,8 @@ pub struct NativeSnapshot {
     /// documents included), in native precedence order.
     #[serde(default)]
     pub policies: Vec<Policy>,
+    #[serde(default)]
+    pub models: Vec<NativeModel>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -136,6 +171,8 @@ pub struct Inventory {
     /// Effective tool snapshot from the plugin RPC, when requested. Empty for
     /// the pure offline scan.
     pub native_tools: Vec<NativeTool>,
+    /// Model metadata from the plugin RPC, when a native snapshot is present.
+    pub native_models: Vec<NativeModel>,
     pub instruction_files: Vec<PathBuf>,
     pub instruction_tokens: usize,
     pub roots: Vec<PathBuf>,
@@ -655,6 +692,7 @@ fn scan_inner(cwd: &Path, use_native_cache: bool) -> Inventory {
         servers: servers.into_values().collect(),
         policies,
         native_tools: Vec::new(),
+        native_models: Vec::new(),
         instruction_files: instructions,
         instruction_tokens,
         roots: roots.into_iter().map(|(_, p)| p).collect(),
@@ -668,6 +706,7 @@ fn scan_inner(cwd: &Path, use_native_cache: bool) -> Inventory {
                 snapshot.tools,
                 snapshot.skills,
                 snapshot.policies,
+                snapshot.models,
             );
         }
     }
@@ -721,10 +760,12 @@ pub fn augment_with_native_snapshot(
     tools: Vec<NativeTool>,
     skills: Vec<NativeSkill>,
     policies: Vec<Policy>,
+    models: Vec<NativeModel>,
 ) {
     apply_policies(inv, policies);
     merge_native_skills(inv, skills);
     augment_with_native_tools(inv, tools);
+    inv.native_models = models;
 }
 
 /// Replace the policy set with the native effective set and recompute the
@@ -802,8 +843,9 @@ pub fn store_native_snapshot(
     tools: Vec<NativeTool>,
     skills: Vec<NativeSkill>,
     policies: Vec<Policy>,
+    models: Vec<NativeModel>,
 ) -> Result<()> {
-    store_native_snapshot_at(&native_snapshot_path(), tools, skills, policies)
+    store_native_snapshot_at(&native_snapshot_path(), tools, skills, policies, models)
 }
 
 fn store_native_snapshot_at(
@@ -811,6 +853,7 @@ fn store_native_snapshot_at(
     tools: Vec<NativeTool>,
     skills: Vec<NativeSkill>,
     policies: Vec<Policy>,
+    models: Vec<NativeModel>,
 ) -> Result<()> {
     let snapshot = NativeSnapshot {
         version: NATIVE_SNAPSHOT_VERSION,
@@ -821,6 +864,7 @@ fn store_native_snapshot_at(
         tools,
         skills,
         policies,
+        models,
     };
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
@@ -878,6 +922,7 @@ mod tests {
             servers: vec![],
             policies: vec![],
             native_tools: vec![],
+            native_models: vec![],
             instruction_files: vec![],
             instruction_tokens: 0,
             roots: vec![],
@@ -945,6 +990,7 @@ mod tests {
             servers: vec![],
             policies: vec![],
             native_tools: vec![],
+            native_models: vec![],
             instruction_files: vec![],
             instruction_tokens: 0,
             roots: vec![],
@@ -985,7 +1031,7 @@ mod tests {
                 content_chars: 0,
             },
         ];
-        augment_with_native_snapshot(&mut inv, vec![], native, vec![]);
+        augment_with_native_snapshot(&mut inv, vec![], native, vec![], vec![]);
 
         assert_eq!(inv.skills.len(), 4);
         let existing = inv.skills.iter().find(|s| s.id == "existing").unwrap();
@@ -1027,7 +1073,7 @@ mod tests {
             path: "/tmp/SKILL.md".into(),
             content_chars: 0,
         }];
-        store_native_snapshot_at(&path, tools, skills, vec![]).unwrap();
+        store_native_snapshot_at(&path, tools, skills, vec![], vec![]).unwrap();
         let loaded = load_native_snapshot_at(&path).unwrap();
         assert_eq!(loaded.tools.len(), 1);
         assert_eq!(loaded.skills.len(), 1);

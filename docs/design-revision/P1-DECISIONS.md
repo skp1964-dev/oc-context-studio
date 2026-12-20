@@ -88,6 +88,10 @@
 - Keep MCP protocol fixtures and runtime-config structure assertions.
 
 ### P1-D5 — Per-project behavior
+- **Status: resolved by native project config** (2026-12-20). No custom
+  `~/.config/opencode/project/<id>/` path exists. Project-scoped work uses
+  native `opencode.json(c)`/`.opencode/` agents, skills and MCP; the scanner
+  reads it and `DESIGN.md`/roadmap now say so.
 - Do not add `~/.config/opencode/project/<id>/`. Use native project config
   (`opencode.json(c)`, `.opencode/`) for project-scoped agents/skills/MCP; the
   scanner already reads it. If library projection (P1-D1) needs a project scope,
@@ -95,21 +99,28 @@
   validated edit path.
 
 ### P1-D6 — Plugin/RPC contract
+- **Status: implemented/reviewed** (2026-12-20). The snapshot JSON contract is
+  `{ version: 1, tools, skills, models }`; CLI-backed RPC methods remain async
+  child-process calls, snapshots are read natively from the plugin context, and
+  no daemon or Rust-logic duplicate was added.
 - Keep one package and the typed RPC contract; the server part already uses
   async `execFile`. Keep GUI and commands on RPC. Add method/version metadata
   to the RPC snapshot so clients can detect incompatible plugin builds; avoid a
   daemon and avoid duplicating the Rust logic in JS.
 
 ### P1-D7 — Model-aware guard
+- **Status: implemented** (2026-12-20). `Profile::window_warning` fires when the
+  estimate exceeds the configured window; CLI launches print the warning and
+  the GUI launcher marks the profile red and appends the warning after launch.
+  Doctor/budget show native-window hints; no profile fields are changed.
 - Use the configured window (and native model window for comparison) to warn or
   refuse launches when the fixed prompt exceeds the window; provide the same
   hint in `doctor`/`budget`. No silent profile mutation.
 
 ## Order of work
 
-1. Implement P1-D3 snapshot model metadata + comparison and P1-D4 remaining
-   golden tests (no owner-dependent defaults).
-2. P1-D5/P1-D6/P1-D7 documentation and remaining tests.
+P1-D1 through P1-D7 are implemented; P1-D1 and P1-D2 were the only
+owner-dependent behavior changes.
 
 ## Implementation progress (2026-12-20)
 
@@ -134,7 +145,13 @@
   order, policy-denied skills are removed, native agent switch + marker +
   unapply restoration work, the experimental overlay keeps the agent, and
   `launch <profile>` creates a native-agent session. It passes on dev-1500 and
-  stable 2.6.4; CI runs it against a checksum-verified stable download.
+  stable 2.6.4; CI runs it against a checksum-verified stable download. It also
+  runs `scan --native` (asserting model/tool snapshot fields) and `compare
+  --session` against the live context-usage endpoint. `scripts/library-contract.sh`
+  covers native onboarding/migration and `scripts/context-contract.sh` covers
+  cached model metadata, `--window auto`, budget/doctor hints and no-session
+  comparison; all run in CI. The MCP server protocol test covers the latest
+  `2026-07-28` negotiation as well as the older fallback.
 - **P1-D1 implemented:** `skill add/new` write the active native skills root;
   `mcp add-local/add-remote` write the active native config disabled by default
   (`--enable` opts in); `mcp enable/disable` flip the native flag. The studio
@@ -149,4 +166,22 @@
   (or a strict-runtime launch) to connect. `scripts/library-contract.sh`
   verifies installs, catalog safety, enable/disable, untracked preservation and
   migration; CI runs it.
-- **P1-D3/P1-D5/P1-D6/P1-D7:** pending.
+- **P1-D3 implemented:** the plugin snapshot now carries model metadata
+  (`provider`/`id`/`name`/limits); the native snapshot cache (version 4) and
+  `Inventory.native_models` carry it. `budget` and `doctor` display the native
+  window beside the configured one; `profile set --window auto` adopts it
+  explicitly. `ocstudio-cli compare PROFILE [--session ID]` compares the fast
+  estimate against native prompt/system/tool parts, bucket breakdown (including
+  Code Mode, skills and MCP), estimated total occupancy, last-step usage/cache
+  and the delta. The live context-usage endpoint is experimental and is probed
+  on both stable 2.6.4 and dev-1500; failures are reported, not treated as zero.
+  `scripts/context-contract.sh` and the updated agent contract cover the new
+  paths.
+- **P1-D5:** documented as native project config (no custom project path,
+  roadmap updated); no new runtime mechanism was added.
+- **P1-D6:** the plugin snapshot is now versioned (`version: 1`) and includes
+  model metadata; the typed RPC contract and async CLI-backed methods stay the
+  single integration; plugin-contract asserts the versioned shape.
+- **P1-D7:** `Profile::window_warning` is used by CLI launch and the GUI launcher
+  (red label + status warning); doctor/budget show native-window hints. No
+  silent profile mutation.

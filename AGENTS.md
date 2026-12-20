@@ -144,6 +144,7 @@ crates/core/src/inventory.rs   skill roots, frontmatter, config parsing, deny ma
 crates/core/src/measure.rs     MCP initialize probes (stdio + HTTP), cache
 crates/core/src/models.rs      opencode models discovery, cache, recent models
 crates/core/src/library.rs     native-first skill/MCP onboarding, catalog, legacy migration
+crates/core/src/compare.rs     estimate vs native context/usage comparison
 crates/core/src/agent_api.rs   agent-facing tool catalog and dispatch
 crates/core/src/mcp_server.rs  MCP stdio JSON-RPC server over the tool catalog
 crates/core/src/config_edit.rs comment-preserving JSONC edits to the active config
@@ -240,7 +241,9 @@ docs/                          DESIGN.md, PLAN.md, PLUGINS.md, AGENT_API.md,
       `--standalone` for full isolation; it is an opt-in escape hatch.
     Clear inherited `OPENCODE_MODEL`/`OPENCODE_CONFIG*`/`OPENCODE_SESSION_ID`.
     Respect explicit `--session`/`--profile`/`--overlay`/`--strict`; session-
-    selection args are rejected for native new sessions.
+    selection args are rejected for native new sessions. Launch warns when the
+    profile's estimated fixed prompt exceeds its configured window; no profile
+    fields are mutated automatically.
 13. **Native config edits go through `config_edit`.** Onboarding, enable/disable/
     remove, legacy migration, and global export must validate the edited
     document with `json5`, verify the server, back the original up, and write
@@ -274,7 +277,7 @@ docs/                          DESIGN.md, PLAN.md, PLUGINS.md, AGENT_API.md,
     explicit `skills` sources are scanned (relative paths resolve from the
     working directory; URLs are warned about, and their skills are covered by
     the native snapshot when available). `scan --native` makes one `snapshot`
-    RPC call for the effective tools and skills and caches them at
+    RPC call for the effective tools, skills and models and caches them at
     `~/.config/ocstudio/native-snapshot.json` (0600, 7-day TTL); ordinary scans
     merge a fresh cache. Native tools add namespace groups (app/client MCP
     servers and plugin tool groups; core `opencode`/`opencode.*` namespaces are
@@ -286,6 +289,14 @@ docs/                          DESIGN.md, PLAN.md, PLUGINS.md, AGENT_API.md,
     `native` (plus their original filesystem source when already scanned). The
     full preset includes embedded/native skills and MCP skills only for
     selected servers.
+    The native snapshot (version 4) also caches model metadata
+    (`provider`, `id`, `name`, `context`, `input`, `output`) and `budget`/
+    `doctor` display the native window when it differs from the profile's
+    `model_context`; `profile set --window auto` adopts it explicitly.
+    `compare PROFILE [--session ID]` compares the fast estimate with native
+    prompt/parts/buckets/usage from
+    `/api/experimental/session/:id/context/usage` (experimental; failures are
+    errors, not zeros).
 18. **Strict mode references credentials.** Never copy literal provider
     secrets into the runtime config (see invariant 10). Credentials come from
     the native auth store, environment variables or `{env:...}` references.
@@ -314,6 +325,7 @@ cargo build --release
 ./target/release/ocstudio-cli sessions
 ./target/release/ocstudio-cli profile new demo --preset lean
 ./target/release/ocstudio-cli budget demo
+./target/release/ocstudio-cli compare demo --session <id>
 ./target/release/ocstudio-cli apply demo
 ./target/release/ocstudio-cli launch --session <id> --profile demo    # native agent switch
 ./target/release/ocstudio-cli launch --session <id> --profile demo --overlay  # experimental overlay
@@ -323,6 +335,7 @@ cargo build --release
 ./target/release/ocstudio-cli revert demo
 scripts/agent-contract.sh target/release/ocstudio-cli /usr/share/opencode-dev/opencode-cli dev-1500
 scripts/library-contract.sh target/release/ocstudio-cli
+scripts/context-contract.sh target/release/ocstudio-cli
 ```
 
 For a policy change, verify the isolated config actually reports the reduced

@@ -4,7 +4,7 @@
 //! authentication and the user's OPENCODE_BIN override are respected.
 
 use crate::apply;
-use crate::inventory::{NativeSkill, NativeTool, Policy};
+use crate::inventory::{NativeModel, NativeSkill, NativeTool, Policy};
 use crate::profile::Rule;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -49,6 +49,97 @@ pub struct SessionRef {
     pub permissions: Vec<Rule>,
     #[serde(default = "empty_metadata")]
     pub metadata: Value,
+}
+
+/// Native per-step context occupancy and bucket breakdown for a session
+/// (`/api/experimental/session/:id/context/usage`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ContextUsage {
+    #[serde(rename = "sessionID", alias = "sessionId")]
+    pub session_id: String,
+    pub through_seq: u64,
+    pub compacted: bool,
+    pub compaction_count: usize,
+    pub estimated_total: usize,
+    pub window: ContextWindow,
+    pub cache: ContextCache,
+    pub prompt: ContextPrompt,
+    pub buckets: Vec<ContextBucket>,
+    pub steps: Vec<ContextStep>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ContextWindow {
+    pub measured: usize,
+    pub limit: usize,
+    pub compaction_trigger: Option<usize>,
+    pub reserve: Option<usize>,
+    pub last_output: usize,
+    pub last_reasoning: usize,
+    pub model: Option<Value>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ContextCache {
+    pub last: ContextCacheTotals,
+    pub session: ContextCacheTotals,
+    pub misses: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ContextCacheTotals {
+    pub input: usize,
+    pub cache_read: usize,
+    pub cache_write: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ContextPrompt {
+    pub source: String,
+    pub system: Vec<ContextPromptPart>,
+    pub tools: Vec<ContextPromptPart>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ContextPromptPart {
+    pub label: String,
+    pub source: String,
+    pub chars: usize,
+    pub tokens: usize,
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ContextBucket {
+    pub id: String,
+    pub tokens: usize,
+    pub count: usize,
+    pub in_tok: Option<usize>,
+    pub out_tok: Option<usize>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ContextStep {
+    pub seq: u64,
+    #[serde(rename = "messageID", alias = "messageId")]
+    pub message_id: String,
+    pub prompt: usize,
+    pub input: usize,
+    pub output: usize,
+    pub reasoning: usize,
+    pub cache_read: usize,
+    pub cache_write: usize,
+    pub delta: i64,
+    pub primary: Option<String>,
+    pub label: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -277,6 +368,22 @@ pub fn fork_session(id: &str) -> Result<SessionRef> {
     )?))
 }
 
+/// Native context usage, window and step breakdown for a session. The endpoint
+/// is experimental; callers should surface its availability rather than assume
+/// it exists on every channel.
+pub fn context_usage(session_id: &str) -> Result<ContextUsage> {
+    if !apply::validate_session_id(session_id) {
+        bail!("invalid session id format: {session_id}");
+    }
+    let response = api(
+        "GET",
+        &format!("/api/experimental/session/{session_id}/context/usage"),
+        None,
+        API_TIMEOUT,
+    )?;
+    serde_json::from_value(data(response)).context("parse native context usage")
+}
+
 /// Return whether the OpenCode service answers within the normal API timeout.
 pub fn service_reachable() -> bool {
     api("GET", "/api/project", None, API_TIMEOUT).is_ok()
@@ -306,9 +413,9 @@ pub fn effective_skills() -> Result<Vec<NativeSkill>> {
     parse_skill_snapshot(&response)
 }
 
-/// Effective tools and skills in one RPC round-trip, as used by
+/// Effective tools, skills and model metadata in one RPC round-trip, as used by
 /// `scan --native` to refresh the cached snapshot.
-pub fn effective_snapshot() -> Result<(Vec<NativeTool>, Vec<NativeSkill>)> {
+pub fn effective_snapshot() -> Result<(Vec<NativeTool>, Vec<NativeSkill>, Vec<NativeModel>)> {
     let response = api(
         "POST",
         "/api/rpc/ocstudio/snapshot",
@@ -329,7 +436,12 @@ pub fn effective_snapshot() -> Result<(Vec<NativeTool>, Vec<NativeSkill>)> {
         .get("skills")
         .and_then(Value::as_array)
         .context("native snapshot has no skills array")?;
-    Ok((parse_tool_array(tools), parse_skill_array(skills)))
+    let models = value
+        .get("models")
+        .and_then(Value::as_array)
+        .map(|items| parse_model_array(items))
+        .unwrap_or_default();
+    Ok((parse_tool_array(tools), parse_skill_array(skills), models))
 }
 
 /// Effective policy statements from the native `/api/config` entries, in
@@ -436,6 +548,42 @@ fn parse_tool_array(items: &[Value]) -> Vec<NativeTool> {
                     .and_then(Value::as_u64)
                     .unwrap_or(0) as usize,
                 input_chars: item.get("input_chars").and_then(Value::as_u64).unwrap_or(0) as usize,
+            })
+        })
+        .collect()
+}
+
+fn parse_model_array(items: &[Value]) -> Vec<NativeModel> {
+    items
+        .iter()
+        .filter_map(|item| {
+            let provider = item
+                .get("provider")
+                .or_else(|| item.get("providerID"))?
+                .as_str()?
+                .to_string();
+            let id = item
+                .get("id")
+                .or_else(|| item.get("modelID"))?
+                .as_str()?
+                .to_string();
+            let limit = item.get("limit");
+            let number = |key: &str| {
+                item.get(key)
+                    .or_else(|| limit.and_then(|limit| limit.get(key)))
+                    .and_then(Value::as_u64)
+            };
+            Some(NativeModel {
+                provider,
+                id,
+                name: item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                context: number("context").unwrap_or(0) as usize,
+                input: number("input").map(|value| value as usize),
+                output: number("output").unwrap_or(0) as usize,
             })
         })
         .collect()

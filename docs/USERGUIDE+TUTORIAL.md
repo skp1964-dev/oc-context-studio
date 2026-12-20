@@ -157,6 +157,27 @@ profile: lean  (window 32000)
 If the total is above ~60% of the window, remove skills/servers or pick a leaner
 profile.
 
+When `scan --native` has cached model metadata, `budget` also prints the native
+model window and, if it differs from the profile window, a hint to adopt it with
+`ocstudio-cli profile set PROFILE --window auto`. The estimate remains a fast
+preflight; compare it with a live session:
+
+```sh
+ocstudio-cli compare lean --session <session-id>
+ocstudio-cli compare lean --session <session-id> --json
+```
+
+`compare` reads OpenCode's experimental context-usage endpoint and shows the
+native prompt (system + tool definitions), bucket breakdown (including Code
+Mode/skills/MCP), estimated total, step usage/cache, and the delta from the
+studio estimate. Without `--session`, it compares the estimate with cached
+native model/skill/tool metadata only.
+
+`launch` warns when the profile's fixed prompt exceeds its configured window,
+and the GUI launcher marks that profile in red; the profile is not changed
+automatically. Adopt native model metadata explicitly with `--window auto`, or
+raise the window/adjust the profile.
+
 ### Step 5 — apply and launch
 
 ```sh
@@ -166,20 +187,23 @@ ocstudio-cli launch work
 
 `apply` writes:
 
-- `~/.config/opencode/agents/ocstudio-work.md` — soft agent
-- `~/.config/ocstudio/runtime/work/` — hard config
+- `~/.config/opencode/agents/ocstudio-work.md` — native profile agent
+- `~/.config/ocstudio/runtime/work/` — isolated runtime (used by `--strict`)
 
-`launch` starts `opencode --standalone` with
-`OPENCODE_CONFIG_DIR=~/.config/ocstudio/runtime/work`. OpenCode now sees only
-the profile's skills and servers. It also creates a session with the profile's
-model and agent and opens it, so the TUI cannot substitute its last-used model;
-inherited `OPENCODE_MODEL`/`OPENCODE_CONFIG*` variables are cleared for the
-launch. It runs in the profile's launch directory —
-set it with the GUI's **Dir…** button, or override it per launch with
-`--directory` (which must come before the `--` passthrough arguments).
+`launch work` creates a new session through the shared OpenCode service with the
+generated native agent and model, then opens it in the current terminal. The
+agent carries the profile's permission rules; the TUI cannot substitute its
+last-used model. `launch work --strict` keeps the legacy isolated path: it
+starts `opencode --standalone` with
+`OPENCODE_CONFIG_DIR=~/.config/ocstudio/runtime/work`, where OpenCode sees only
+the profile's skills and servers. Inherited
+`OPENCODE_MODEL`/`OPENCODE_CONFIG*` variables are cleared for both paths. Both
+run in the profile's launch directory — set it with the GUI's **Dir…** button,
+or override it per launch with `--directory` (which must come before the `--`
+passthrough arguments).
 
-To use the soft agent in your normal OpenCode window, press Tab (or `/agent`)
-and choose `ocstudio-work`. No restart is needed.
+To use the native profile agent in your normal OpenCode window, press Tab (or
+`/agent`) and choose `ocstudio-work`. No restart is needed.
 
 ### Step 6 — verify it worked
 
@@ -311,10 +335,12 @@ ocstudio-cli test-model console-deepseek/deepseek-flash
 The budget bar turns amber above 55% and red above 80%. The GUI runs measurement
 on a background thread, so costs update while it works.
 
-Applying from the GUI saves the profile first. `Launch` applies, writes the
-runtime directory and opens OpenCode in a terminal emulator — the session
-stays visible — in the profile's launch directory. **Dir…** at the end of the
-top bar sets that directory; the tooltip shows the current value.
+Applying from the GUI saves the profile first. `Launch` creates or opens the
+session through the shared OpenCode service with the native profile agent (or
+the experimental overlay), in the selected project/session directory.
+**Strict terminal isolation** remains an opt-in checkbox for new terminal
+sessions and writes/uses the isolated runtime. **Dir…** at the end of the top
+bar sets the profile launch directory; the tooltip shows the current value.
 
 ## 5. Recipes
 
@@ -569,6 +595,7 @@ ocstudio-cli library project [--force] [--json]
 ocstudio-cli test-model <provider/model>
 ocstudio-cli measure [--all] [--server NAME]... [--timeout SECS] [--json] [--cwd DIR]
 ocstudio-cli budget PROFILE [--json] [--cwd DIR]
+ocstudio-cli compare PROFILE [--session ID] [--json] [--cwd DIR]
 ocstudio-cli apply PROFILE
 ocstudio-cli launch [PROFILE] [--profile NAME] [--directory DIR] [--strict] [--use-desktop] [--choose] [-- OPENCODE ARGS...]
 ocstudio-cli projects [--all] [--json]
@@ -582,7 +609,7 @@ ocstudio-cli profile show NAME
 ocstudio-cli profile delete NAME
 ocstudio-cli profile set NAME [--add-skill ID]... [--rm-skill ID]...
                        [--add-mcp NAME]... [--rm-mcp NAME]...
-                       [--hard-off NAME]... [--model P/M] [--window N]
+                       [--hard-off NAME]... [--model P/M] [--window N|auto]
                        [--description TEXT]
                        [--subagent ID]... [--deny-all-subagents]
 ocstudio-cli plugin status [--json]
@@ -601,9 +628,10 @@ Examples:
 
 ```sh
 ocstudio-cli profile set work --rm-skill azure-ai --add-skill kicad
-ocstudio-cli profile set work --window 200000 --model deepseek/deepseek-v4-pro
-ocstudio-cli launch work -- --continue
-ocstudio-cli launch work --directory ~/code/work -- --continue
+ocstudio-cli profile set work --window auto --model deepseek/deepseek-v4-pro
+ocstudio-cli compare work --session <session-id>
+ocstudio-cli launch work
+ocstudio-cli launch work --strict --directory ~/code/work -- --continue
 ocstudio-cli scan --json | jq '.servers[] | select(.measured)'
 ```
 
@@ -647,7 +675,7 @@ so the plugins can detect schema drift.
 
 ## 8. Per-session switching without launching
 
-The soft agent is the fastest path:
+The native profile agent is the fastest path:
 
 1. `ocstudio-cli apply lean`
 2. In OpenCode, press Tab or `/agent` and pick `ocstudio-lean`.
@@ -693,7 +721,7 @@ the legacy isolated runtime + `--standalone` escape hatch.
 | `~/.config/opencode/skills/<id>/` | skills installed by onboarding (native root) |
 | `~/.config/opencode/opencode.jsonc` | native MCP config, edited only by explicit onboarding/enable/disable/remove/export/project |
 | `~/.config/ocstudio/runtime/<name>/` | generated isolated config for launches |
-| `~/.config/opencode/agents/ocstudio-*.md` | generated soft agents |
+| `~/.config/opencode/agents/ocstudio-*.md` | generated native profile agents |
 | `~/.local/share/applications/ocstudio.desktop` | menu entry |
 | `~/.config/autostart/ocstudio.desktop` | login autostart |
 | `~/.config/opencode/backups/<label>-<timestamp>/` | pre-edit backups (config edits, plugin registration) |
@@ -714,18 +742,21 @@ A profile's `allow` rules are evaluated after the global `permissions`, and the
 last match wins. Either remove the skill from the profile (the GUI checkbox) or
 remove it from the profile's `skills` list.
 
-**MCP tools are still visible after a soft apply.**
+**MCP tools are still visible after applying a profile.**
 Check that the session is on the `ocstudio-*` agent. Existing sessions keep the
-agent chosen when they were created. Use `/agent` or start a new session; use
-`ocstudio-cli launch` for hard isolation.
+agent chosen when they were created. Use `/agent` or switch with
+`ocstudio-cli launch --session ID --profile NAME`; use `--strict` for full
+isolation. A globally enabled MCP server can still connect while its tools are
+denied by the profile.
 
 **`ocstudio-cli launch` opened a different model.**
 The launch pre-creates a session carrying the profile model/agent and passes
 `--session`, which fixes the TUI's last-used-model behaviour. If the model still
-shows as unavailable, its provider is not in `~/.config/ocstudio/runtime/<profile>/opencode.jsonc`;
-the runtime is generated from your global config, so add the provider there and
-re-apply. If you passed `--session`, `--continue`, `-s` or `-c`, the launch
-respects your choice; `--prompt` opens without a prepared session.
+shows as unavailable, its provider is missing from the active config/auth store;
+strict runtime configs are generated from the global config, so add the provider
+there and re-apply. Native new sessions reject session-selection arguments;
+use `--session ID` or `--strict` for those legacy flows. `--prompt` opens
+without a prepared session.
 
 **A server will not measure.**
 `HTTP 401 (needs OAuth/headers)` means the probe does not have credentials.
@@ -738,8 +769,10 @@ It probes sequentially with a 30s timeout per server. Watch the spinner and the
 status line; use **Measure enabled** to skip disabled servers.
 
 **Config got into a bad state after manual edits.**
-Restore from `~/.config/opencode/backups/<timestamp>/`, then `opencode reload`.
-The app itself never edits `opencode.jsonc`.
+Restore from `~/.config/opencode/backups/<label>-<timestamp>/`, then
+`opencode reload`. Normal apply/profile operations do not edit `opencode.jsonc`;
+explicit onboarding, migration, export and plugin-registration commands do, through
+that backed-up path.
 
 **The menu entry does not appear after `apt install`.**
 The package installs `/usr/share/applications/ocstudio.desktop` and the icon
@@ -758,14 +791,17 @@ out and back in. Confirm the package entry with
 ## 11. FAQ
 
 **Does this replace OpenCode's config?**
-No. It writes generated agents and a separate runtime directory. Your global
-config is only read (the deliberate exception is the cleanup pass documented in
-the backup directory).
+No. Apply/profile operations write generated agents and a separate runtime
+directory; your global config is read. Only explicit onboarding, migration,
+export and plugin-registration commands edit `mcp.servers`/`plugins` through
+the validated backup-and-atomic path.
 
 **Do onboarded skills and MCP servers affect my normal OpenCode sessions?**
-No. They live in `~/.config/ocstudio/library` and are added only to profile
-runtime configs. `ocstudio-cli launch` and the GUI's Launch see them; the global config,
-default sessions and soft agents do not.
+Yes, natively: skills land in the active skills root and MCP servers in the
+native config (disabled by default). Enable a server with `mcp enable NAME`
+before normal sessions connect. Legacy `~/.config/ocstudio/library` entries are
+not loaded until `library project`, and profile agents still gate unselected
+skills/tools with permissions.
 
 **Do profiles share credentials and sessions?**
 Yes. `OPENCODE_CONFIG_DIR` changes configuration discovery, not the data
@@ -777,15 +813,19 @@ reports long ones; trimming is a deliberate edit with a backup, not a bulk
 rewrite.
 
 **Can I use the same profile in two terminals?**
-Yes, with `ocstudio-cli launch`; each launch starts a private server. Soft agents are
-per session and can differ in the same project.
+Yes: native profile sessions share the OpenCode service and can differ per
+session. `--strict` starts a private `--standalone` runtime instead.
 
 **What about plugins?**
-A hard launch replaces the config directory, so plugins under
-`~/.config/opencode/plugins` do not load there. Use a soft agent if you need
-them.
+Strict mode uses an isolated config directory, so local plugin folders under
+`~/.config/opencode/plugins` are not loaded there (plugins explicitly listed in
+the shared config are preserved). Use a normal native launch if you need local
+plugins.
 
 **Uninstall.**
 `make uninstall-autostart`, remove `~/.local/bin/ocstudio-cli` and
 `~/.local/bin/ocstudio`, and delete `~/.config/ocstudio`. Generated
 `ocstudio-*` agents can be removed with `ocstudio-cli revert` before deleting the app.
+Onboarded skills/MCP servers are native items: remove them first with
+`ocstudio-cli skill remove` / `mcp remove` (or delete them directly), because
+the studio catalog is the tracking record.

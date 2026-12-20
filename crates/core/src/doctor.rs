@@ -192,6 +192,26 @@ pub fn doctor(inv: &Inventory, profile: Option<&Profile>) -> Vec<Finding> {
                     .into(),
             });
         }
+        if let Some(model) = p
+            .model
+            .as_deref()
+            .and_then(|model| inv.native_models.iter().find(|item| item.matches(model)))
+        {
+            if model.context > 0 && model.context != p.model_context {
+                out.push(Finding {
+                    level: Level::Warn,
+                    title: "Profile window differs from native model metadata".into(),
+                    detail: format!(
+                        "profile '{}' uses a {} token window; the native model {} reports {}. The budget currently uses the configured window. Run `ocstudio-cli profile set {} --window auto` to adopt it.",
+                        p.name,
+                        p.model_context,
+                        model.reference(),
+                        model.context,
+                        p.name
+                    ),
+                });
+            }
+        }
         let b = p.budget(inv);
         let msg = format!(
             "profile '{}': ~{} tokens fixed, {:.0}% of a {} window",
@@ -240,6 +260,7 @@ mod tests {
             servers,
             policies: vec![],
             native_tools: vec![],
+            native_models: vec![],
             instruction_files: vec![],
             instruction_tokens: 0,
             roots: vec![],

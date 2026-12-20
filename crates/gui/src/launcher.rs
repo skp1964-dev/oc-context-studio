@@ -374,8 +374,22 @@ impl LauncherState {
                         });
                     if let Some(profile) = self.profile_choice.as_deref().and_then(|name| profiles.iter().find(|profile| profile.name == name)) {
                         let budget = profile.budget(inventory);
-                        ui.small(format!("{} skills · {} MCP · ≈{} tokens", profile.skills.len(), profile.servers.len(), budget.total))
-                            .on_hover_text("Estimate from the inventory currently loaded in OC Context Studio. Project-specific instruction files may change the total.");
+                        let warning = profile.window_warning(inventory);
+                        let text = format!(
+                            "{} skills · {} MCP · ≈{} tokens{}",
+                            profile.skills.len(),
+                            profile.servers.len(),
+                            budget.total,
+                            if warning.is_some() { " — exceeds window" } else { "" }
+                        );
+                        let response = if warning.is_some() {
+                            ui.label(RichText::new(text).color(Color32::from_rgb(220, 80, 80)))
+                        } else {
+                            ui.small(text)
+                        };
+                        response.on_hover_text(warning.unwrap_or_else(|| {
+                            "Estimate from the inventory currently loaded in OC Context Studio. Project-specific instruction files may change the total.".into()
+                        }));
                     }
                 });
 

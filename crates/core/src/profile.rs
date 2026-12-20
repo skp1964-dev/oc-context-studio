@@ -188,6 +188,19 @@ impl Profile {
         }
     }
 
+    /// Warning when the estimated fixed prompt cannot fit the configured
+    /// window. Callers decide whether to warn or refuse a launch.
+    pub fn window_warning(&self, inv: &Inventory) -> Option<String> {
+        let budget = self.budget(inv);
+        if budget.total <= budget.window {
+            return None;
+        }
+        Some(format!(
+            "profile '{}' fixed prompt is ~{} tokens but the window is {}; reduce skills/servers or raise the window (native metadata can be adopted with `ocstudio-cli profile set {} --window auto`)",
+            self.name, budget.total, budget.window, self.name
+        ))
+    }
+
     /// Rules used by generated agents and strict runtime configs.
     pub fn rules(&self, inv: &Inventory) -> Vec<Rule> {
         let known_servers: Vec<String> = inv
@@ -408,6 +421,7 @@ mod tests {
             ],
             policies: vec![],
             native_tools: vec![],
+            native_models: vec![],
             instruction_files: vec![],
             instruction_tokens: 0,
             roots: vec![],
@@ -461,6 +475,7 @@ mod tests {
             servers: vec![],
             policies: vec![],
             native_tools: vec![],
+            native_models: vec![],
             instruction_files: vec![],
             instruction_tokens: 0,
             roots: vec![],
@@ -524,6 +539,16 @@ mod tests {
     }
 
     #[test]
+    fn window_warning_triggers_when_estimate_exceeds_window() {
+        let inv = empty_inventory(vec![]);
+        let mut p = Profile::new("x");
+        p.model_context = 1_000;
+        assert!(p.window_warning(&inv).is_some());
+        p.model_context = 10_000_000;
+        assert!(p.window_warning(&inv).is_none());
+    }
+
+    #[test]
     fn full_preset_skips_hidden_and_policy_blocked_skills() {
         let skills = vec![
             skill("a", "advertised", true, false, 40),
@@ -548,6 +573,7 @@ mod tests {
             servers: vec![server("team", false), server("other", true)],
             policies: vec![],
             native_tools: vec![],
+            native_models: vec![],
             instruction_files: vec![],
             instruction_tokens: 0,
             roots: vec![],

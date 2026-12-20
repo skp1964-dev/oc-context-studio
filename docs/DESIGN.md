@@ -42,7 +42,8 @@ The root causes were not exotic:
 - Show the real cost of the fixed prompt, per block.
 - Let one person keep several context profiles (lean, web, CAD, embedded…)
   without hand-editing `opencode.jsonc`.
-- Switch per launch (hard isolation) and per session (soft policy).
+- Switch per launch (strict isolation) and per session (native agent, or the
+  experimental permission overlay).
 - Measure MCP instruction cost instead of guessing.
 - Never corrupt the user's config; everything generated is named and removable.
 
@@ -90,14 +91,14 @@ file replaces the whole server object with the same name. Omitting a server does
 
 | Lever | Scope | Removes | Written by |
 |---|---|---|---|
-| `permissions` `skill` rules | agent + session | skill catalog entry | soft apply |
-| `permissions` `<server>_*` rules | agent + session | tools + MCP instructions | soft apply |
-| `agents.<id>.permissions` | agent, switchable live | both of the above | soft apply |
-| `mcp.servers.<n>.disabled: true` | location | connection, startup, instructions | hard apply |
+| `permissions` `skill` rules | agent + session | skill catalog entry | native agent (or experimental overlay) |
+| `permissions` `<server>_*` rules | agent + session | tools + MCP instructions | native agent (or experimental overlay) |
+| `agents.<id>.permissions` | agent, switchable live | both of the above | native agent |
+| `mcp.servers.<n>.disabled: true` | location | connection, startup, instructions | strict runtime; explicit onboarding |
 | `policies` `mcp.use` / `skill.use` | location, hard deny | connection / skill | not used by default |
 | `metadata.opencode/autoinvoke: false` | per SKILL.md | list entry, still loadable | inventory/doctor advice |
-| `skills: [...]` | location | adds roots (additive only) | runtime config |
-| `OPENCODE_CONFIG_DIR` + `--standalone` | process | isolates the whole config | hard apply |
+| `skills: [...]` | location | adds roots (additive only) | runtime config / native config |
+| `OPENCODE_CONFIG_DIR` + `--standalone` | process | isolates the whole config | strict runtime |
 
 Deliberate choice: **profiles are expressed as permissions, not policies.**
 Policies are authority-ordered (broader files outrank narrower ones and cannot
@@ -140,6 +141,7 @@ daemon, no database, no hidden state.
 | `models.rs` | `opencode models` discovery, model cache, recent-model list |
 | `library.rs` | native-first skill/MCP onboarding, provenance catalog, legacy migration |
 | `profile.rs` | profile schema, presets, ordered permission rules, budget |
+| `compare.rs` | fast fixed-prompt estimate vs native context/usage comparison |
 | `workspace.rs` | OpenCode project/session API client and response types |
 | `ops.rs` | launch orchestration, profile-to-session permission merge and unapply |
 | `apply.rs` | agent Markdown, isolated runtime config, terminal/Desktop launch |
@@ -215,6 +217,12 @@ the Code Mode wrapper line OpenCode renders around instructions.
 The budget intentionally ignores the conversation itself: the question is
 "will this profile fit before we start?", not "what does this session cost now?".
 
+The window is stored in the profile (`model_context`). Native model metadata
+(context/output limits from the live model catalog) is cached with the native
+snapshot; `budget`/`doctor` show that native window beside the configured one,
+and an explicit `profile set --window auto` adopts it. The estimate never
+silently changes its window.
+
 ## 8. Measurement subsystem
 
 ### Protocol
@@ -276,6 +284,28 @@ Limitations: servers that require OAuth return 401 through `curl` and are
 recorded as errors; a probe sends `initialize` but not
 `notifications/initialized`, which is enough for the instruction payload and
 avoids side effects.
+
+### Native comparison
+
+`compare.rs` keeps the fast estimate and places it beside native observations:
+
+- the cached native model catalog supplies provider/model context limits
+  (also surfaced by `budget`/`doctor` and adopted only explicitly through
+  `profile set --window auto`);
+- the native tool/skill snapshot supplies live tool and skill counts and
+  native tool-schema estimates;
+- for a concrete session, `/api/experimental/session/:id/context/usage` supplies
+  the prompt source (`live`/`estimated`), system and tool-definition token
+  totals, window/measured limits, bucket breakdown (including `codemode`,
+  `skills`, `mcp`, `baseline`, `agents`), step usage/cache and estimated total
+  occupancy.
+
+`ocstudio-cli compare PROFILE --session ID` reports the estimate, native prompt
+total, delta, prompt parts (including Code Mode and tool definitions), buckets,
+last-step usage and cache. Without a session it compares against cached native
+metadata only. The endpoint is experimental and its availability/CLI contract
+is tested against stable 2.6.4 and dev-1500; failures are returned to the
+caller, never treated as zero.
 
 ## 9. Profiles
 
@@ -394,7 +424,7 @@ The server is local-only and needs no authentication because it inherits the
 caller's user permissions. There is no listener. Read-only is the default
 (mutating tools are removed from discovery and calls to them are rejected);
 `--allow-mutations` restores the legacy full tool set. The catalog covers
-inventory, profiles, budgets, skills, managed MCP servers, applying/reverting,
+inventory, profiles, budgets, skills, studio-installed native MCP servers, applying/reverting,
 measurement and model tests; interactive launch, project/session browsing and
 plugin management stay CLI-only.
 
@@ -408,7 +438,7 @@ to add Streamable HTTP MCP before a bespoke REST facade, and to keep
 
 ## 10. Applying a profile
 
-### Soft apply
+### Native agent apply (formerly soft)
 
 Writes `~/.config/opencode/agents/ocstudio-<slug>.md`:
 
@@ -429,7 +459,7 @@ This is a normal file-based V2 agent. It appears in `/agent` and Tab switching,
 and its permissions are applied to the session that selects it. No restart and
 no global config change are required. OpenCode watches the agents directory.
 
-### Hard apply
+### Strict runtime apply (formerly hard)
 
 Writes `~/.config/ocstudio/runtime/<slug>/`:
 
@@ -454,7 +484,7 @@ runtime copy; `{env:...}`/`{identity:...}` references and the native auth store
 remain the credential source. The global config is read once and treated as
 immutable; the user can edit it while profiles are active.
 
-Both agents (soft + hard apply) carry the profile rules as:
+Native profile agents and strict-runtime agents carry the profile rules as:
 
 ```yaml
 permissions:
@@ -686,6 +716,11 @@ record the profile's model too.
 The model list is advisory: a typed string that is not detected is still stored
 and passed to OpenCode unchanged.
 
+The native snapshot also carries model limits from the live catalog. The
+estimate's window remains the profile's `model_context`; `compare`,
+`budget` and `doctor` display the native window for calibration, and
+`profile set --window auto` performs an explicit adoption.
+
 ### Connection test
 
 `models::test_connection` writes a throw-away config under
@@ -716,7 +751,11 @@ exposes it as `ocstudio-cli test-model`.
 
 - Generated agents are named `ocstudio-*`; `ocstudio-cli revert` removes them and the
   runtime directory. Profiles are never deleted implicitly.
-- The app never writes the user's `opencode.jsonc`; config is read-only.
+- Normal apply/profile operations leave the user's `opencode.jsonc` untouched.
+  Explicit onboarding (`mcp add-*`, enable/disable/remove), legacy migration,
+  export and plugin registration edit only `mcp.servers`/`plugins` through the
+  validated, backed-up `config_edit` path; skill onboarding writes the native
+  skills root. Untracked native items are never removed.
 - Runtime directories are disposable and regenerated on every apply/launch.
 - The cleanup pass that preceded the app left a timestamped backup under
   `~/.config/opencode/backups/`.
@@ -727,9 +766,9 @@ exposes it as `ocstudio-cli test-model`.
 | Symptom | Cause | Handling |
 |---|---|---|
 | Profile skill list empty | `default_agent` not the generated agent, or session kept an old agent | switch to `ocstudio-<name>`; `/agent` |
-| MCP tools still visible | profile applied only as soft agent and session rules allowed them | use hard launch or check rule order |
-| Budget differs from reality | unmeasured servers (120 default) or tokenizer drift | `ocstudio-cli measure` |
-| `profile launch` shows old config | shared service reused | always `--standalone` (the launcher does) |
+| MCP tools still visible | the server is enabled globally and the session is not using the profile agent | switch/apply the profile agent or verify tool deny rules |
+| Budget differs from reality | unmeasured servers (120 default), tool-schema/Code Mode cost or tokenizer drift | `ocstudio-cli compare PROFILE --session ID` and `ocstudio-cli measure` |
+| Native launch shows old agent/config | the session has not been switched to the profile agent | apply/switch the profile; use `--strict` only for isolation |
 | Measure fails with 401 | OAuth-capable remote server | sign in with `/mcps`; probe uses config headers only |
 | Duplicate skill IDs | same ID in multiple roots | later root wins; doctor reports shadowing |
 | GUI measure button does nothing | already measuring (spinner) or no enabled servers | wait / use "Measure all" |
@@ -751,11 +790,12 @@ enough to OCX's to migrate.
 
 ## 15. Roadmap
 
-1. Design revision P0 follow-ups: stable 2.6.4 compatibility probe, native tool
-   snapshot in apply/launch rules, MCP skills, catalog projection
-   (`docs/design-revision/P0-DECISIONS.md`).
-2. Per-project overlay and a discovery policy (`ignore project config`).
+1. Design revision P1: native-agent application, native-first onboarding and
+   native context comparison (`docs/design-revision/P1-DECISIONS.md`).
+2. Per-project profile binding via native project config (no custom project
+   directory) and a discovery policy.
 3. Description trimming with backups, guided by measured cost.
 4. Usage-driven suggestions from the OpenCode session DB (skills never loaded).
 5. Import/export from OCX and Kasetto.
-6. Provider/model table so the window picker comes from the model catalog.
+6. Use native model limits in the window picker (`compare`/`--window auto`
+   already consume them).

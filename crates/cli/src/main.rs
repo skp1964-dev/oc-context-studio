@@ -204,6 +204,18 @@ enum Cmd {
         #[arg(long)]
         cwd: Option<PathBuf>,
     },
+    /// Compare a profile's estimate with native-measured context and usage.
+    Compare {
+        #[arg(add = ArgValueCompleter::new(complete_profile))]
+        name: String,
+        /// Existing session whose native context/usage to compare.
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Apply a profile: write the agent file and the isolated runtime config.
     Apply {
         #[arg(add = ArgValueCompleter::new(complete_profile))]
@@ -479,8 +491,9 @@ struct SetArgs {
     hard_off: Vec<String>,
     #[arg(long, add = ArgValueCompleter::new(complete_models))]
     model: Option<String>,
-    #[arg(long)]
-    window: Option<usize>,
+    /// Context window in tokens, or "auto" to use native model metadata.
+    #[arg(long, value_name = "N|auto")]
+    window: Option<String>,
     #[arg(long)]
     description: Option<String>,
     /// Allow these subagent IDs (repeatable). Others stay denied.
@@ -524,15 +537,16 @@ fn run() -> Result<()> {
                     workspace::effective_snapshot(),
                     workspace::effective_policies(),
                 ) {
-                    (Ok((tools, skills)), Ok(policies)) => {
+                    (Ok((tools, skills, models)), Ok(policies)) => {
                         inventory::augment_with_native_snapshot(
                             &mut i,
                             tools.clone(),
                             skills.clone(),
                             policies.clone(),
+                            models.clone(),
                         );
                         if let Err(error) =
-                            inventory::store_native_snapshot(tools, skills, policies)
+                            inventory::store_native_snapshot(tools, skills, policies, models)
                         {
                             i.warnings
                                 .push(format!("could not save native snapshot cache: {error}"));
@@ -544,7 +558,7 @@ fn run() -> Result<()> {
                         if let Err(error) = snapshot {
                             cached
                                 .warnings
-                                .push(format!("native tool/skill snapshot unavailable: {error}"));
+                                .push(format!("native snapshot unavailable: {error}"));
                         }
                         if let Err(error) = policies {
                             cached
@@ -1006,6 +1020,35 @@ fn run() -> Result<()> {
             ProfileCmd::Set(a) => {
                 let i = inv(None)?;
                 let mut p = profile::load(&a.name)?;
+                let window = match a.window.as_deref() {
+                    None => None,
+                    Some("auto") => {
+                        let model = a.model.as_deref().or(p.model.as_deref()).context(
+                            "--window auto needs a model; pass --model or set one first",
+                        )?;
+                        let native = i
+                            .native_models
+                            .iter()
+                            .find(|item| item.matches(model))
+                            .with_context(|| {
+                                format!(
+                                    "no native model metadata for {model}; run `ocstudio-cli scan --native` with the provider configured, or pass --window N"
+                                )
+                            })?;
+                        anyhow::ensure!(
+                            native.context > 0,
+                            "native model metadata for {model} has no context window"
+                        );
+                        Some(native.context)
+                    }
+                    Some(value) => {
+                        let value: usize = value.parse().with_context(|| {
+                            format!("--window must be a positive number or 'auto', got '{value}'")
+                        })?;
+                        anyhow::ensure!(value > 0, "--window must be greater than zero");
+                        Some(value)
+                    }
+                };
                 let edits = ops::ProfileEdits {
                     add_skills: a.add_skill,
                     rm_skills: a.rm_skill,
@@ -1013,7 +1056,7 @@ fn run() -> Result<()> {
                     rm_mcps: a.rm_mcp,
                     hard_off: a.hard_off,
                     model: a.model,
-                    window: a.window,
+                    window,
                     description: a.description,
                     subagents: if !a.subagent.is_empty() {
                         Some(a.subagent)
@@ -1044,7 +1087,45 @@ fn run() -> Result<()> {
             if json {
                 println!("{}", serde_json::to_string_pretty(&b)?);
             } else {
-                print_budget(&p, &b);
+                print_budget(&p, &b, &i);
+            }
+        }
+        Cmd::Compare {
+            name,
+            session,
+            cwd,
+            json,
+        } => {
+            let session_info = match &session {
+                Some(id) => Some(workspace::get_session(id)?),
+                None => None,
+            };
+            let directory = cwd.or_else(|| {
+                session_info
+                    .as_ref()
+                    .map(|session| session.directory.clone())
+            });
+            let i = inv(directory)?;
+            let p = profile::load(&name)?;
+            let usage = match &session {
+                Some(id) => Some(workspace::context_usage(id)?),
+                None => None,
+            };
+            let mut comparison = ocstudio_core::compare::compare(&p, &i, usage.as_ref());
+            if let Some(session) = &session_info {
+                if session.agent.as_deref() != Some(p.agent_id().as_str()) {
+                    comparison.warnings.push(format!(
+                        "session agent is '{}' but profile '{}' uses '{}'; switch/apply the profile before comparing",
+                        session.agent.as_deref().unwrap_or("default"),
+                        p.name,
+                        p.agent_id()
+                    ));
+                }
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&comparison)?);
+            } else {
+                print_comparison(&comparison);
             }
         }
         Cmd::Apply { name } => {
@@ -1090,6 +1171,7 @@ fn run() -> Result<()> {
                 if let Some(profile_name) = profile_name {
                     let inventory = inv(Some(session.directory.clone()))?;
                     let selected_profile = profile::load(&profile_name)?;
+                    warn_profile_window(&selected_profile, &inventory);
                     if overlay {
                         ops::apply_profile_to_session(&session.id, &selected_profile, &inventory)?;
                         println!(
@@ -1137,6 +1219,7 @@ fn run() -> Result<()> {
                     .context("provide a profile name or --session <id>")?;
                 let i = inv(None)?;
                 let p = profile::load(&name)?;
+                warn_profile_window(&p, &i);
                 ops::remember_profile_model(&p);
                 let dir = directory
                     .as_deref()
@@ -1453,7 +1536,13 @@ fn print_scan(i: &Inventory) {
     }
 }
 
-fn print_budget(p: &Profile, b: &ocstudio_core::Budget) {
+fn warn_profile_window(profile: &Profile, inv: &ocstudio_core::Inventory) {
+    if let Some(warning) = profile.window_warning(inv) {
+        eprintln!("warning: {warning}");
+    }
+}
+
+fn print_budget(p: &Profile, b: &ocstudio_core::Budget, inv: &ocstudio_core::Inventory) {
     println!("profile: {}  (window {})", p.name, b.window);
     println!("  base          {:>7}", b.base);
     println!(
@@ -1468,4 +1557,152 @@ fn print_budget(p: &Profile, b: &ocstudio_core::Budget) {
     let width = 40;
     let filled = ((b.percent * width as f32) as usize).min(width);
     println!("  [{}]{}", "#".repeat(filled), " ".repeat(width - filled));
+    if let Some(model) = p
+        .model
+        .as_deref()
+        .and_then(|model| inv.native_models.iter().find(|item| item.matches(model)))
+    {
+        if model.context > 0 {
+            let note = if model.context != b.window {
+                format!("; configured window is {}", b.window)
+            } else {
+                String::new()
+            };
+            println!(
+                "  native window {:>7}  ({}{})",
+                model.context,
+                model.reference(),
+                note
+            );
+            if model.context != b.window {
+                println!(
+                    "  hint: `ocstudio-cli profile set {} --window auto` adopts native model metadata",
+                    p.name
+                );
+            }
+        }
+    }
+}
+
+fn print_prompt_parts(label: &str, parts: &[ocstudio_core::workspace::ContextPromptPart]) {
+    let mut sorted: Vec<_> = parts.iter().filter(|part| part.tokens > 0).collect();
+    sorted.sort_by(|a, b| b.tokens.cmp(&a.tokens));
+    if sorted.is_empty() {
+        return;
+    }
+    let shown = sorted
+        .iter()
+        .take(5)
+        .map(|part| format!("{} ({}t)", part.label, part.tokens))
+        .collect::<Vec<_>>()
+        .join(", ");
+    println!("  native {label} parts ({}): {shown}", parts.len());
+}
+
+fn print_comparison(c: &ocstudio_core::Comparison) {
+    println!(
+        "profile: {}  model: {}",
+        c.profile,
+        c.model.as_deref().unwrap_or("(none)")
+    );
+    println!("  configured window {:>9}", c.configured_window);
+    if let Some(window) = c.native_window {
+        println!(
+            "  native window     {:>9}  ({})",
+            window,
+            c.native_window_source.as_deref().unwrap_or("native")
+        );
+        if let Some(percent) = c.native_window_percent {
+            println!("  estimate / native window {:>5.1}%", percent * 100.0);
+        }
+    }
+    println!(
+        "  estimate {:>7}  (base {}, skills {}, mcp {}, instructions {})  {:.0}% of configured window",
+        c.estimate.total,
+        c.estimate.base,
+        c.estimate.skills,
+        c.estimate.mcp,
+        c.estimate.instructions,
+        c.estimate.percent * 100.0
+    );
+    println!(
+        "  native snapshot: {} tool(s), {} skill(s)",
+        c.native_tools, c.native_skills
+    );
+    if let Some(session) = &c.session {
+        println!("  session {}", session.session_id);
+        println!(
+            "  native prompt ({}) system {} + tools {} = {}",
+            session.prompt_source,
+            session.system_tokens,
+            session.tools_tokens,
+            session.prompt_tokens
+        );
+        let delta_percent = session
+            .delta
+            .percent
+            .map(|value| format!("{value:+.1}% of native prompt"))
+            .unwrap_or_else(|| "native prompt is 0".into());
+        println!(
+            "  estimate vs native prompt: {:+}  ({delta_percent})",
+            session.delta.difference
+        );
+        println!(
+            "  native total occupancy {}  (window limit {}, measured {})",
+            session.estimated_total, session.window_limit, session.window_measured
+        );
+        println!(
+            "  compaction trigger / reserve: {} / {}",
+            session
+                .compaction_trigger
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "-".into()),
+            session
+                .reserve
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "-".into())
+        );
+        print_prompt_parts("system", &session.prompt.system);
+        print_prompt_parts("tools", &session.prompt.tools);
+        if let Some(step) = &session.last_step {
+            println!(
+                "  last step #{}: prompt {} input {} output {} reasoning {} cache read {} write {} delta {:+} ({})",
+                step.seq,
+                step.prompt,
+                step.input,
+                step.output,
+                step.reasoning,
+                step.cache_read,
+                step.cache_write,
+                step.delta,
+                step.label
+            );
+        }
+        println!(
+            "  cache session: input {} read {} write {}",
+            session.cache_session.input,
+            session.cache_session.cache_read,
+            session.cache_session.cache_write
+        );
+        let mut buckets: Vec<_> = session
+            .buckets
+            .iter()
+            .filter(|bucket| bucket.tokens > 0)
+            .collect();
+        buckets.sort_by(|a, b| b.tokens.cmp(&a.tokens));
+        if !buckets.is_empty() {
+            let text = buckets
+                .iter()
+                .take(8)
+                .map(|bucket| format!("{} {} ({})", bucket.id, bucket.tokens, bucket.count))
+                .collect::<Vec<_>>()
+                .join(", ");
+            println!("  buckets: {text}");
+        }
+    } else {
+        println!("  no session supplied; no native prompt/usage comparison");
+    }
+    for warning in &c.warnings {
+        println!("  warning: {warning}");
+    }
 }

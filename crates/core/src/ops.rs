@@ -624,6 +624,7 @@ mod tests {
             servers,
             policies: Vec::new(),
             native_tools: Vec::new(),
+            native_models: Vec::new(),
             instruction_files: Vec::new(),
             instruction_tokens: 0,
             roots: Vec::new(),

@@ -95,7 +95,7 @@ OpenCode has four plugin parts, all optional and loaded from one entry: server
 | Surface | What it does |
 | --- | --- |
 | Composer command `/ocstudio` | Runs `profile list` and delivers the text to the current session. Read-only. |
-| RPC `ocstudio.*` | `listProfiles`, `showProfile`, `budget`, `doctor`, `applyProfile`, `revertProfile`, `status`, `tools`, `skills`, `snapshot`. Every method returns `{ text }`; failures use the declared `failed` error. |
+| RPC `ocstudio.*` | `listProfiles`, `showProfile`, `budget`, `doctor`, `applyProfile`, `revertProfile`, `status`, `tools`, `skills`, `snapshot`. Every method returns `{ text }`; failures use the declared `failed` error. `snapshot` returns JSON `{ version: 1, tools, skills, models }` (model metadata includes provider/id/name/context/output limits) and is the single versioned native-snapshot contract. |
 | Desktop GUI | Context Studio panel (profile list, Budget, Apply, Refresh) and commands "Profiles and budget" + "Doctor". Calls the RPC through `Server.RpcAsync("ocstudio", ...)`. |
 | Agent tools (opt-in) | `ocstudio_scan`, `ocstudio_doctor`, `ocstudio_profile_list`, `ocstudio_profile_show`, `ocstudio_budget`, `ocstudio_skill_list`, `ocstudio_mcp_list`, `ocstudio_models_list`. Read-only only; registered when `agentTools: true`. |
 

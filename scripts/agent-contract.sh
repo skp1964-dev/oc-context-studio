@@ -263,6 +263,53 @@ if marker.get("rules"):
 print("OK native agent switch + marker")
 PY
 
+run_ocs_api "$OCS" scan --native --json --cwd "$PROJECT" >"$ROOT/scan-native.json" 2>"$ROOT/scan-native.err" || {
+  echo "FAIL: native snapshot scan" >&2
+  cat "$ROOT/scan-native.err" >&2 || true
+  exit 1
+}
+python3 - "$ROOT/scan-native.json" <<'PY'
+import json, sys
+inventory = json.load(open(sys.argv[1]))
+if not isinstance(inventory.get("native_models"), list):
+    raise SystemExit("FAIL: native snapshot scan has no native_models list")
+if not inventory.get("native_tools"):
+    raise SystemExit("FAIL: native snapshot scan has no tools")
+if any("native snapshot unavailable" in warning for warning in inventory.get("warnings", [])):
+    raise SystemExit(f"FAIL: native snapshot was unavailable: {inventory.get('warnings')}")
+print("OK native snapshot includes models/tools fields")
+PY
+
+run_ocs_api "$OCS" compare demo --session "$SID" --json >"$ROOT/compare.json" 2>"$ROOT/compare.err" || {
+  echo "FAIL: compare --session" >&2
+  cat "$ROOT/compare.err" >&2 || true
+  exit 1
+}
+python3 - "$ROOT/compare.json" "$SID" <<'PY'
+import json, sys
+comparison = json.load(open(sys.argv[1]))
+sid = sys.argv[2]
+session = comparison.get("session")
+if not session:
+    raise SystemExit(f"FAIL: compare returned no session comparison: {comparison}")
+if session.get("session_id") != sid:
+    raise SystemExit(f"FAIL: compare session id mismatch: {session.get('session_id')}")
+prompt = session.get("prompt")
+if not isinstance(prompt, dict) or not isinstance(prompt.get("system"), list) or not isinstance(prompt.get("tools"), list):
+    raise SystemExit(f"FAIL: compare prompt shape is {prompt}")
+if session.get("prompt_source") not in ("live", "estimated"):
+    raise SystemExit(f"FAIL: unknown prompt source {session.get('prompt_source')}")
+if not session.get("prompt_tokens", 0) > 0:
+    raise SystemExit(f"FAIL: compare prompt tokens is {session.get('prompt_tokens')}")
+estimate = comparison["estimate"]["total"]
+delta = session["delta"]
+if delta["estimate"] != estimate or delta["native"] != session["prompt_tokens"]:
+    raise SystemExit(f"FAIL: delta does not match totals: {delta}")
+if delta["difference"] != estimate - session["prompt_tokens"]:
+    raise SystemExit(f"FAIL: delta difference is wrong: {delta}")
+print("OK compare reads native context usage and prompt parts")
+PY
+
 run_ocs_api "$OCS" profile unapply --session "$SID" >"$ROOT/unapply.out" 2>"$ROOT/unapply.err" || {
   echo "FAIL: profile unapply" >&2
   cat "$ROOT/unapply.err" >&2 || true

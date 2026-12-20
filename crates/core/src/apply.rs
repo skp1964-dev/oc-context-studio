@@ -1136,6 +1136,7 @@ mod tests {
             servers: vec![],
             policies: vec![],
             native_tools: vec![],
+            native_models: vec![],
             instruction_files: vec![],
             instruction_tokens: 0,
             roots: vec![],

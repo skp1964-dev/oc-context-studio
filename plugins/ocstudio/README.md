@@ -40,11 +40,14 @@ Options:
 | Export | Role |
 | --- | --- |
 | `.` / `./server` | `/ocstudio` composer command, typed RPC implementation, optional read-only tools |
-| `./rpc` | RPC contract: `listProfiles`, `showProfile`, `budget`, `doctor`, `applyProfile`, `revertProfile`, `status`, `tools` |
+| `./rpc` | RPC contract: `listProfiles`, `showProfile`, `budget`, `doctor`, `applyProfile`, `revertProfile`, `status`, `tools`, `skills`, `snapshot` |
 | `./gui-experimental` | `gui/plugin.toml` + `gui/init.js` for OpenCode Desktop (contract 1.22, `server-rpc` capability) |
 
 The GUI panel lists profiles, shows a profile's budget, and can apply a profile.
 All data comes from the server part's RPC; the GUI never shell-outs itself.
+CLI-backed RPC methods use async child processes; tools/skills/model snapshots
+are read natively from the plugin context and are versioned as
+`{ version: 1, tools, skills, models }`.
 
 ## Requirements
 

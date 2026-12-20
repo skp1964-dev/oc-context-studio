@@ -240,6 +240,16 @@ mod tests {
     }
 
     #[test]
+    fn negotiates_the_latest_protocol() {
+        let input = concat!(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2026-07-28\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
+        );
+        let responses = run(input, false);
+        assert_eq!(responses[0]["result"]["protocolVersion"], "2026-07-28");
+    }
+
+    #[test]
     fn read_only_mode_filters_mutations() {
         let responses = run(
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n",

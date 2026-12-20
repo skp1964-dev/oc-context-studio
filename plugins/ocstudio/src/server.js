@@ -103,6 +103,35 @@ async function skillSnapshot(ctx) {
   }));
 }
 
+/** @param {any} ctx */
+async function modelSnapshot(ctx) {
+  if (!ctx.model || typeof ctx.model.list !== "function") return [];
+  let listed;
+  try {
+    listed = await ctx.model.list();
+  } catch {
+    return [];
+  }
+  const items = Array.isArray(listed)
+    ? listed
+    : Array.isArray(listed?.data)
+      ? listed.data
+      : [];
+  return items
+    .map((model) => ({
+      provider: model.providerID ?? "",
+      id: model.id ?? model.modelID ?? "",
+      name: model.name ?? model.id ?? model.modelID ?? "",
+      context: Number(model.limit?.context ?? 0),
+      input:
+        model.limit?.input === undefined || model.limit?.input === null
+          ? null
+          : Number(model.limit.input),
+      output: Number(model.limit?.output ?? 0),
+    }))
+    .filter((model) => model.provider && model.id);
+}
+
 // Read-only agent tools, registered only when options.agentTools === true.
 const READ_ONLY_TOOLS = [
   {
@@ -152,13 +181,13 @@ const READ_ONLY_TOOLS = [
   },
   {
     name: "ocstudio_skill_list",
-    description: "List managed skills.",
+    description: "List skills installed by OC Context Studio.",
     input: { type: "object", properties: {}, additionalProperties: false },
     args: () => ["skill", "list"],
   },
   {
     name: "ocstudio_mcp_list",
-    description: "List managed MCP servers.",
+    description: "List MCP servers installed by OC Context Studio.",
     input: { type: "object", properties: {}, additionalProperties: false },
     args: () => ["mcp", "list"],
   },
@@ -188,8 +217,10 @@ export default {
       skills: async () => JSON.stringify(await skillSnapshot(ctx)),
       snapshot: async () =>
         JSON.stringify({
+          version: 1,
           tools: await toolSnapshot(ctx),
           skills: await skillSnapshot(ctx),
+          models: await modelSnapshot(ctx),
         }),
     };
 
