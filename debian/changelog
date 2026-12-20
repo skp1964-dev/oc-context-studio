@@ -11,6 +11,8 @@ oc-context-studio (0.1.1) unstable; urgency=medium
   * CLI: dynamic completions, per-profile model display, HTTP skill
     catalogs and global MCP export.
   * GUI: editable model picker with connection test and recents.
+  * Plugin package.json: repository field for npm provenance
+    verification.
 
  -- skp1964-dev <294555602+skp1964-dev@users.noreply.github.com>  Sun, 20 Dec 2026 12:50:00 +0800
 

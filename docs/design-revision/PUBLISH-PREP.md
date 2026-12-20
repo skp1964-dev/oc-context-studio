@@ -149,48 +149,60 @@
    re-run the failed job. No partial package state; registry still 404.
    Post-publish follow-up: consider npm **trusted publishing (OIDC)** —
    npm's recommended CI path, token-free.
-9. **Bypass token accepted, E404 on PUT — token package scope.** Rerun
-   of 50586052344 (06:01Z) with the new bypass-2FA secret (updated
-   13:55 SGT): provenance signed again (sigstore logIndex 4504708953)
-    and the E403 2FA wall is gone — the bypass checkbox worked — but the
-    registry answered `404 Not Found - PUT /ocstudio-plugin`. The name
-    is free (registry GET 404). A granular token acts only on packages
-    it can see, so E404 on a *new* package points at the token's
-    "Packages and scopes" setup: either "Select Packages" is not
-    **All Packages** (a name-scoped selection cannot include a package
-    that does not exist on npm yet, and the registry hides it as 404),
-    or the Permissions dropdown is not **Read and write (publish and
-    stage)** — npm docs: that option "lets the token publish new
-    package versions directly to the registry"; stage-only cannot.
-    Fix:
-    regenerate with Permissions "Read and write (publish and stage)",
-    Select Packages "All packages", bypass 2FA checked; update the
-    secret; re-run the failed job.
+9. **Bypass token: E404 on PUT — resolved as transient; the token was
+    accepted.** Rerun of 50586052344 (06:01Z) with the bypass-2FA secret
+    (updated 13:55 SGT): provenance signed (sigstore logIndex 4504708953),
+    the E403 2FA wall gone, but the registry answered
+    `404 Not Found - PUT /ocstudio-plugin`. The first reading ("token
+    package scope") was wrong and the owner (rightly) disputed it; control
+    probes showed npm masks every not-fully-accepted PUT as the same
+    generic 404 (no auth, invalid bearer, and even an existing package all
+    give `404 {"error":"Not found"}`), so 404 carries no scope signal.
+    **Resolution:** rerun attempt 4 (06:28Z, same unchanged secret — last
+    updated 05:55:23Z) passed authentication and content checks and failed
+    later, on the provenance bundle (item 10). The same credential the
+    registry rejected at 06:01Z was accepted 27 minutes later, so the
+    06:01 E404 was a transient registry-side failure (plausibly
+    transparency-log propagation lag while verifying the bundle signed
+    seconds earlier). **The owner's token (bypass-2FA + All Packages +
+    publish permission) is fine; no token action is needed.**
+10. **E422 provenance repository mismatch — fixed.** Attempt 4's real
+    blocker: `422 Unprocessable Entity - PUT /ocstudio-plugin - Error
+    verifying sigstore provenance bundle: Failed to validate repository
+    information: package.json: "repository.url" is "", expected to match
+    "https://github.com/skp1964-dev/oc-context-studio" from provenance`.
+    npm validates that the published tarball's `package.json`
+    `repository.url` matches the repository in the sigstore provenance
+    statement (derived from the GitHub Actions OIDC context).
+    `plugins/ocstudio/package.json` had no `repository` field, so npm saw
+    an empty URL. Fix: add
+    `{"type": "git", "url": "https://github.com/skp1964-dev/oc-context-
+    studio", "directory": "plugins/ocstudio"}`. Because the release
+    workflow builds the tarball from the commit the tag points at
+    (`ref: inputs.tag || github.ref`), tag `v0.1.1` was re-pointed from
+    `0b9d695` to the fix commit — safe because 0.1.1 was never published
+    (no npm version exists) and the GitHub release step is idempotent
+    (assets rebuild from the new commit). Version agreement
+    (tag == Cargo.toml == debian/changelog == package.json version 0.1.1)
+    is unaffected.
 
 ## Owner actions remaining
 
-1. **Regenerate the npm token: bypass 2FA + All packages** (items 8-9).
-   The 13:55 token passed the 2FA check but the registry still rejected
-   the publish (E404) — the token's Packages-and-scopes settings do not
-   cover a brand-new package name. On npmjs.com:
-   profile picture → Access Tokens → Generate New Token; name e.g.
-   `oc-context-studio-ci`; **check "Bypass two-factor authentication"**;
-   Permissions "Read and write (publish and stage)"; Select Packages:
-   All Packages (the package does not exist on npm yet); choose an
-   expiration; Generate. Update the GitHub secret `NODE_AUTH_TOKEN`
-   (repo → Settings → Secrets and variables → Actions) — never paste the
-   token into chat/commits. The old non-bypass token can be revoked
-   afterwards. Note: npm no longer offers the classic **Automation** type
-   (owner observation, 2026-12-20); granular tokens are the replacement,
-   and granular tokens cannot be created via the CLI (website only).
-2. **Re-run the failed npm job** after the secret is updated:
-   `gh run rerun 50586052344 -R skp1964-dev/oc-context-studio --failed`
-   (the agent can trigger this). Verify afterwards with
+1. **Nothing blocking.** The token in `NODE_AUTH_TOKEN` is verified
+   working (item 9); the provenance blocker is fixed in code (item 10).
+   The agent re-points the tag and re-runs the release; afterwards verify
    `npm view ocstudio-plugin` (expect 0.1.1) and the provenance on the
-   package access page. The plugin package ships in 0.1.1, so the
-   `v0.1.0` dispatch caveat (item 3) no longer applies to it.
-3. **Future versions.** Bump the three versions together, tag, push — the
-    Release workflow publishes npm with the tag-driven run (same secret).
+   package page. The plugin package ships in 0.1.1, so the `v0.1.0`
+   dispatch caveat (item 3) no longer applies to it.
+2. **Future versions.** Bump the three versions together, tag, push — the
+   Release workflow publishes npm with the tag-driven run (same secret).
+   Keep `repository.url` in `plugins/ocstudio/package.json` in sync with
+   the GitHub repo, or provenance validation (item 10) will reject the
+   publish again.
+3. **Recommended follow-ups** (owner's choice, not blockers): migrate to
+   npm **trusted publishing (OIDC)** so no token secret is needed at all;
+   reconsider re-enabling account-level 2FA now that publishing is covered
+   by a bypass-checked granular token (or OIDC).
 
 ## Pre-publish verification (remaining)
 

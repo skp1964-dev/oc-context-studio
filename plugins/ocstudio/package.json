@@ -4,6 +4,11 @@
   "type": "module",
   "license": "MIT",
   "description": "OC Context Studio — one OpenCode plugin package with server, RPC and Desktop GUI parts.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/skp1964-dev/oc-context-studio",
+    "directory": "plugins/ocstudio"
+  },
   "main": "src/server.js",
   "exports": {
     ".": "./src/server.js",
