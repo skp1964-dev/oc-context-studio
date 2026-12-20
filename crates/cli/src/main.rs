@@ -1589,7 +1589,7 @@ fn print_budget(p: &Profile, b: &ocstudio_core::Budget, inv: &ocstudio_core::Inv
 
 fn print_prompt_parts(label: &str, parts: &[ocstudio_core::workspace::ContextPromptPart]) {
     let mut sorted: Vec<_> = parts.iter().filter(|part| part.tokens > 0).collect();
-    sorted.sort_by(|a, b| b.tokens.cmp(&a.tokens));
+    sorted.sort_by_key(|a| std::cmp::Reverse(a.tokens));
     if sorted.is_empty() {
         return;
     }
@@ -1692,7 +1692,7 @@ fn print_comparison(c: &ocstudio_core::Comparison) {
             .iter()
             .filter(|bucket| bucket.tokens > 0)
             .collect();
-        buckets.sort_by(|a, b| b.tokens.cmp(&a.tokens));
+        buckets.sort_by_key(|a| std::cmp::Reverse(a.tokens));
         if !buckets.is_empty() {
             let text = buckets
                 .iter()
