@@ -124,32 +124,53 @@
    the genuine 2FA-for-publish rule, satisfied by the owner's 2FA
    disable.)
 7. **Fix + re-cut.** `0b9d695` ("ci: wire NODE_AUTH_TOKEN into .npmrc for
-   the tag-driven npm publish") writes a temporary `.npmrc` in the step
-   and passes it via `--userconfig`; stale "Automation token" error
-   strings refreshed in both workflows. The `v0.1.1` tag was re-pointed
-   at `0b9d695` (force-push; it previously pointed at the bump `f34e5f4`,
-   which is still on `main`), triggering run **50586052344** (05:28Z).
-   Expected: green release (assets clobbered, idempotent) and the first
-   real npm publish attempt with correct auth wiring.
+    the tag-driven npm publish") writes a temporary `.npmrc` in the step
+    and passes it via `--userconfig`; stale "Automation token" error
+    strings refreshed in both workflows. The `v0.1.1` tag was re-pointed
+    at `0b9d695` (force-push; it previously pointed at the bump `f34e5f4`,
+    which is still on `main`), triggering run **50586052344** (05:28Z).
+    Expected: green release (assets clobbered, idempotent) and the first
+    real npm publish attempt with correct auth wiring.
+8. **E403 bypass-2FA — npm policy, not our wiring.** Run 50586052344
+   (05:35Z): the `.npmrc` wiring worked — the token reached the registry,
+   the tarball packed correctly (6 files, 6.2 kB), provenance was signed
+   (sigstore logIndex 4504228508) — then `403 Two-factor authentication
+   or granular access token with bypass 2fa enabled is required to
+   publish packages`. npm's current policy (docs last edited Aug 2026):
+   *all* packages require 2FA **or** a granular access token with
+   "Bypass two-factor authentication" checked at creation; the checkbox
+   defaults to unchecked, and the classic Automation type the old flow
+   relied on no longer exists. The owner's fine-grained token was
+   created without bypass. Account-level 2FA state is irrelevant here:
+   with bypass enabled the token publishes "regardless of account-level
+   or package-level 2FA settings" (npm docs, creating-and-viewing-
+   access-tokens / requiring-2fa-for-package-publishing). Fix: owner
+   regenerates the token with the bypass checkbox, updates the secret,
+   re-run the failed job. No partial package state; registry still 404.
+   Post-publish follow-up: consider npm **trusted publishing (OIDC)** —
+   npm's recommended CI path, token-free.
 
 ## Owner actions remaining
 
-1. ~~Create a fresh npm token and update the secret~~ — done 2026-12-20
-   13:14 SGT. Note: npm no longer offers the classic **Automation** token
-   type (owner observation, 2026-12-20); the replacement is a
-   **fine-grained** token with publish permission for `ocstudio-plugin`
-   (or all packages — the package did not exist on npm yet, so a
-   name-scoped selection was not possible at creation time). If 2FA is
-   re-enabled later, re-check the token's 2FA requirement setting and the
-   account's automation-bypass rules before the next tag.
-2. ~~Re-run the v0.1.1 publish~~ — superseded: the workflow fix required
-   a new tag commit, so `v0.1.1` was re-pointed at `0b9d695` and run
-   50586052344 replaced the rerun path. Verify afterwards with
+1. **Regenerate the npm token with bypass 2FA** (item 8). On npmjs.com:
+   profile picture → Access Tokens → Generate New Token; name e.g.
+   `oc-context-studio-ci`; **check "Bypass two-factor authentication"**;
+   Permissions "Read and write (publish and stage)"; Select Packages:
+   All Packages (the package does not exist on npm yet); choose an
+   expiration; Generate. Update the GitHub secret `NODE_AUTH_TOKEN`
+   (repo → Settings → Secrets and variables → Actions) — never paste the
+   token into chat/commits. The old non-bypass token can be revoked
+   afterwards. Note: npm no longer offers the classic **Automation** type
+   (owner observation, 2026-12-20); granular tokens are the replacement,
+   and granular tokens cannot be created via the CLI (website only).
+2. **Re-run the failed npm job** after the secret is updated:
+   `gh run rerun 50586052344 -R skp1964-dev/oc-context-studio --failed`
+   (the agent can trigger this). Verify afterwards with
    `npm view ocstudio-plugin` (expect 0.1.1) and the provenance on the
    package access page. The plugin package ships in 0.1.1, so the
    `v0.1.0` dispatch caveat (item 3) no longer applies to it.
 3. **Future versions.** Bump the three versions together, tag, push — the
-   Release workflow publishes npm with the tag-driven run (same secret).
+    Release workflow publishes npm with the tag-driven run (same secret).
 
 ## Pre-publish verification (remaining)
 
