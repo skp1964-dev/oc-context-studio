@@ -84,7 +84,7 @@ or affect user data with the owner before implementing.
   agent editor, MCP/skill manager, policy engine, plugin registry, session browser or
   always-on tool surface.
 
-### Handover snapshot (2026-12-19; re-verify before acting)
+### Handover snapshot (2026-12-19, pre-P1 historical)
 
 Current global config: 38 MCP definitions, 34 disabled. `work` profile: 228 skills,
 10 servers. Global skill roots: 331 `SKILL.md` files. The current home Build session:
@@ -92,6 +92,18 @@ Current global config: 38 MCP definitions, 34 disabled. `work` profile: 228 skil
 `ocstudio`. Plugin status reports neither plugin registered;
 `~/.config/ocstudio/plugin-state.json` still records the legacy `ocs_bin`
 `/usr/bin/ocs`. These are evidence for the advisory, not permanent invariants.
+
+### Post-P1 installation migration (2026-12-20)
+
+The real installation has since been migrated: the installed package at
+`~/.local/share/ocstudio/plugins/ocstudio` is registered in the global
+`opencode.jsonc` with `ocsBin: ~/.local/bin/ocstudio-cli`; the legacy global
+`ocstudio` MCP entry was removed (37 MCP definitions remain, 34 disabled); the
+legacy studio library was migrated/cleared by `library project` (backup under
+`library/backups/`); and the stale `/usr/bin/ocs` plugin state is gone.
+`plugin doctor` and the legacy warnings are clean. A running OpenCode
+service/Desktop still needs a reload/restart to load the plugin and may ask to
+approve the GUI part. The 2026-12-19 snapshot above is historical.
 
 ## Current implementation guidance
 
@@ -418,7 +430,8 @@ screenshot if layout changed.
   `~` before reading local paths and never interpolate user input into a shell:
   `git` and `curl` are invoked with argument vectors. Installed skills land in
   the active native skills root and MCP servers in the active native config;
-  only `library/catalog.json` entries are removable/tracked.
+  only `library/catalog.json` entries are removable/tracked (unless an explicit
+  `mcp remove --force` targets an untracked native server).
 - **JSONC edits.** Do not rewrite the whole config or drop comments. The editor
   walks strings/comments and only touches `mcp.servers.<name>`; if a test fails,
   fix the walker rather than falling back to `serde_json` serialization. Every

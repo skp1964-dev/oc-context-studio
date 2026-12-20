@@ -146,29 +146,32 @@ other auto-loaded plugins in `~/.config/opencode/plugins/` (`graphify.js`,
   `scripts/plugin-contract.sh`, `scripts/agent-contract.sh` and
   `scripts/context-contract.sh` automate these probes.
 
-## 5. Local OpenCode state (snapshot 2026-12-19)
+## 5. Local OpenCode state (post-P1 migration, 2026-12-20)
 
 - `~/.config/opencode/opencode.jsonc` top-level keys: `$schema`, `mcp`,
-  `model`, `permissions`, `plugins`, `providers`, `tool_output`.
-  `plugins: []` (empty). `mcp.servers`: 38 definitions, 34 disabled.
-  No `skills`/`policies`/`instructions` keys currently present.
-- App/client-provided MCP: `opencode_console` supplies **25 tools** and never
-  appears in `opencode.jsonc` (seen in Build session: 5 servers / 51 tools).
-- ocstudio plugin state (`~/.config/ocstudio/plugin-state.json`):
-  `registered: false` for both OpenCode and Rune; legacy `ocs_bin`
-  `/usr/bin/ocs`. The de-facto ocstudio surface today is the **22-tool MCP
-  server** (globally enabled) — the self-referential footprint the advisory
-  flags as P0.2.
-- Repo hygiene found while probing:
-  - The old separate Desktop plugin referenced a missing
-    `plugins/plugin.schema.json` and declared contract `1.14`; both were removed
-    with the consolidated package (the GUI manifest now targets 1.22 and points
-    at the package-local `@opencode/plugin` schema).
-  - `plugin-state.json` still records `/usr/bin/ocs` as `ocs_bin`.
-  - The legacy studio library contains only the deprecated `ocstudio` self MCP;
-    after P1 it is not loaded. `library project` skips it and clears it from the
-    live legacy catalog after a backup; the global config's enabled `ocstudio`
-    entry is untouched and still flagged by `doctor`.
+  `model`, `permissions`, `plugins`, `providers`, `tool_output`. `plugins` now
+  contains the installed package
+  `/home/sysadmin/.local/share/ocstudio/plugins/ocstudio` with
+  `ocsBin: /home/sysadmin/.local/bin/ocstudio-cli`. `mcp.servers`: 37
+  definitions, 34 disabled; the deprecated `ocstudio` MCP entry was removed.
+  No `skills`/`policies`/`instructions` keys are present.
+- The migration preserved everything else: comparing config backups showed
+  plugin registration changed only `plugins`, and MCP removal changed only
+  `mcp.servers.ocstudio`. Backups are under
+  `~/.config/opencode/backups/mcp-remove-*` and `register-plugin-*`.
+- Plugin state (`~/.config/ocstudio/plugin-state.json`) reports the plugin
+  registered globally with the installed package/CLI; the stale `/usr/bin/ocs`
+  value is gone. `plugin doctor` is clean (server/RPC/GUI package present,
+  contract 1.22, registered in the global config).
+- The legacy studio library entry was cleared by `library project`; its backup
+  is under `~/.config/ocstudio/library/backups/legacy-*`. No native snapshot
+  cache was present. Pre-migration evidence: `opencode_console` supplied
+  **25 app/client tools** and never appeared in `opencode.jsonc`; that fact was
+  not re-probed after migration.
+- Repo hygiene items are resolved for this install: stale plugin state cleared,
+  legacy MCP removed, legacy library cleared. Interactive Desktop GUI-part
+  load/approval is still open (see §7.3), so the running service/Desktop needs a
+  reload/restart.
 
 ## 6. Compatibility matrix
 
