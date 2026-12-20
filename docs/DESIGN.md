@@ -138,7 +138,7 @@ daemon, no database, no hidden state.
 | `inventory.rs` | skill roots, frontmatter, dedupe, config parsing, instruction files, global deny matching |
 | `measure.rs` | MCP `initialize` probes over stdio and HTTP, cache |
 | `models.rs` | `opencode models` discovery, model cache, recent-model list |
-| `library.rs` | onboarding of managed skills and MCP definitions |
+| `library.rs` | native-first skill/MCP onboarding, provenance catalog, legacy migration |
 | `profile.rs` | profile schema, presets, ordered permission rules, budget |
 | `workspace.rs` | OpenCode project/session API client and response types |
 | `ops.rs` | launch orchestration, profile-to-session permission merge and unapply |
@@ -321,52 +321,59 @@ is why the allow rule is a prefix glob. New profiles deny subagents by default
 them. Native policies are a hard outer bound and are not expressed as
 permission rules.
 
-## 9.5 Onboarding library
+## 9.5 Native-first onboarding and the catalog
 
-`library.rs` owns `~/.config/ocstudio/library/`:
+`library.rs` owns the provenance catalog at
+`~/.config/ocstudio/library/catalog.json` and the legacy migration inputs.
+Installs target native OpenCode locations:
 
-```
-library/
-├── skills/<id>/            # copied skill directories (SKILL.md + assets)
-└── mcp.json                # { "servers": { name: <OpenCode server config> } }
-```
+- Skills: the active native skills root (`OPENCODE_CONFIG_DIR/skills`, normally
+  `~/.config/opencode/skills`).
+- MCP: `mcp.servers.<name>` in the active native config, edited through
+  `config_edit` and written disabled by default (`--enable` opts in).
 
-Skills are installed from a local directory/file, an HTTPS `SKILL.md`, an OpenCode
+The catalog records `{version, skills: {id: {source, installed_at}}, servers:
+{name: {source, installed_at}}}` with mode 0600. It stores no skill bodies or
+server configs. `inventory::scan` and `apply::runtime_config` no longer merge
+`library/skills` or `library/mcp.json`; native roots/config are the effective
+source. `skill remove` / `mcp remove` act only on catalog-tracked entries, so
+untracked native skills or servers are preserved. `mcp enable/disable` flips the
+native `disabled` flag for a tracked server.
+
+Skills install from a local directory/file, an HTTPS `SKILL.md`, an OpenCode
 HTTP catalog (`index.json`, all entries, `<base>/<name>/<file>` downloads), or
 `github:owner/repo[/path]` (shallow clone). Installation stages into
 `~/.config/ocstudio/tmp`, validates the frontmatter description, caps the tree
 at 5 MB / 500 files, and never follows symlinks out of the source. The default id
 comes from the original source name (not the staging directory), slugified.
-`skill new` also scaffolds a starter `SKILL.md` (required `name` and
-`description` frontmatter plus workflow sections) directly in the managed
-library.
+`skill new` scaffolds a starter `SKILL.md` (required `name` and `description`
+frontmatter plus workflow sections) directly in the native root.
 
-The MCP library is a small JSON object using OpenCode's server schema. It is
-written atomically with mode 0600 because headers and environment values may
-contain secrets. Adding an entry never executes the server.
+Legacy `library/skills/` and `library/mcp.json` entries are migration inputs.
+`ocstudio-cli library project` backs up the legacy library, copies skills into
+the native root, projects servers disabled, records catalog entries, skips
+conflicts without `--force` (and backs up a replaced native destination), and
+skips the deprecated `ocstudio` self MCP. `doctor` warns while legacy entries
+remain. The catalog's `source`/`installed_at` fields make the provenance
+explicit; removing a catalog entry removes the native item only if it is still
+present.
 
-Integration is deliberately one-way:
+Native profile agents gate skills and MCP tools with permissions, but they do
+not change the global `disabled` state of an MCP server: enable it globally
+(`mcp enable NAME`) to connect it in normal sessions. Strict runtime profiles
+write their own config and can enable selected servers for that process.
 
-- `inventory::scan` adds the managed skill root (source `managed`) and overlays
-  managed servers (same name wins) into the effective server map.
-- `apply::runtime_config` appends the library skills directory to `skills` and
-  writes every inventory server; the profile's selection decides `disabled`.
-- The global `opencode.jsonc` is not touched. Managed items are therefore
-  available to profile launches, not to default sessions or soft agents.
+### Editing the native config
 
-This keeps onboarding safe and reversible: deleting a directory or an entry in
-`mcp.json` removes the item, and no global configuration has to be unwound.
-
-### Exporting to the global config
-
-`config_edit.rs` is a small comment-preserving JSONC editor used by
-`ocstudio-cli mcp export` and the MCP tab's `export` button. It locates `mcp.servers`
-(or creates `mcp`/`servers` when missing), inserts the server block, optionally
-replaces an existing entry (`--force`), and validates the whole document with
-`json5` before writing. The original file is copied to
-`~/.config/opencode/backups/export-<timestamp>/` first. Exports are written
-disabled unless `--enable` is given, so a global export does not add context
-cost or a connection by itself.
+`config_edit.rs` is a small comment-preserving JSONC editor used by all native
+config writes: onboarding, enable/disable/remove, legacy projection, the
+`mcp export` compatibility path, and plugin registration. It locates
+`mcp.servers` (or creates `mcp`/`servers` when missing), inserts, replaces
+(`--force`) or removes a server block, and validates the whole document with
+`json5` before writing. The original file is copied to a timestamped backup
+directory under the config dir first. New servers are written disabled unless
+explicitly enabled, so onboarding does not add context cost or a connection by
+itself.
 
 The editor only understands the structural subset it needs (objects, arrays,
 strings, comments); scalar values are skipped while walking. It is unit-tested
@@ -636,7 +643,7 @@ Errors are surfaced plainly:
 Immediate-mode egui (eframe 0.31) with no async runtime.
 
 - Top bar: profile picker, New/Clone/Delete, Refresh, Save, Apply, Revert,
-  Launch…, Dir… (folder picker for the profile-first launch `launch_cwd`), name,
+  Launch…, Dir… (folder picker for the profile launch `launch_cwd`), name,
   model, window with presets. Launch… opens the project/session dialog; its
   selected project or session directory takes precedence over `launch_cwd`.
   The folder picker runs `rfd` on a worker thread so the portal dialog never

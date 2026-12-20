@@ -50,6 +50,19 @@ pub fn doctor(inv: &Inventory, profile: Option<&Profile>) -> Vec<Finding> {
         });
     }
 
+    let (legacy_skills, legacy_servers) = crate::library::legacy_pending();
+    if !legacy_skills.is_empty() || !legacy_servers.is_empty() {
+        out.push(Finding {
+            level: Level::Warn,
+            title: "Legacy studio library entries are not loaded".into(),
+            detail: format!(
+                "{} skill(s) and {} server(s) remain in ~/.config/ocstudio/library and are no longer merged into profiles. Run `ocstudio-cli library project` to copy them into the native roots/config.",
+                legacy_skills.len(),
+                legacy_servers.len()
+            ),
+        });
+    }
+
     if enabled.len() > 8 {
         out.push(Finding {
             level: Level::Warn,

@@ -1,10 +1,13 @@
-//! Managed skill and MCP onboarding.
+//! Skill and MCP onboarding with native-first projection.
 //!
-//! Items live under `~/.config/ocstudio/library` and are used by profiles
-//! launched from OC Context Studio. The global OpenCode configuration is never
-//! edited: default sessions stay untouched, and profiles opt in explicitly.
+//! `skill add/new` installs into the active native OpenCode skills root and
+//! `mcp add-*` writes the active native OpenCode config through the validated
+//! editor. The studio catalog at `~/.config/ocstudio/library/catalog.json`
+//! records provenance. Legacy `library/skills` and `library/mcp.json` entries
+//! are migration inputs only and are never merged into the inventory/runtime
+//! automatically.
 
-use crate::inventory::{home, studio_root};
+use crate::inventory::{home, opencode_config_dir, studio_root};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -21,12 +24,21 @@ const MAX_SKILL_FILES: usize = 500;
 const MAX_DOWNLOAD_BYTES: u64 = 1024 * 1024;
 const COPY_DEPTH: usize = 8;
 
-pub fn skills_dir() -> PathBuf {
+pub fn legacy_skills_dir() -> PathBuf {
     studio_root().join("library/skills")
 }
 
-pub fn mcp_path() -> PathBuf {
+pub fn legacy_mcp_path() -> PathBuf {
     studio_root().join("library/mcp.json")
+}
+
+/// The active native skills root (honours `OPENCODE_CONFIG_DIR`).
+pub fn native_skills_dir() -> PathBuf {
+    opencode_config_dir().join("skills")
+}
+
+pub fn catalog_path() -> PathBuf {
+    studio_root().join("library/catalog.json")
 }
 
 fn tmp_dir() -> PathBuf {
@@ -48,27 +60,136 @@ pub struct McpLibrary {
     pub servers: BTreeMap<String, Value>,
 }
 
-pub fn mcp_library() -> McpLibrary {
-    fs::read_to_string(mcp_path())
+/// Provenance catalog of entries OC Context Studio installed into native roots
+/// or the active native config. It stores no skill bodies or server configs.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct InstalledCatalog {
+    #[serde(default)]
+    pub version: u32,
+    #[serde(default)]
+    pub skills: BTreeMap<String, InstalledEntry>,
+    #[serde(default)]
+    pub servers: BTreeMap<String, InstalledEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct InstalledEntry {
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub installed_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InstalledServer {
+    pub name: String,
+    pub source: String,
+    pub installed_at: u64,
+    /// Whether the entry is still present in the native config.
+    pub native: bool,
+    pub disabled: Option<bool>,
+    pub config: Option<Value>,
+}
+
+/// Legacy `library/mcp.json` entries awaiting explicit migration.
+pub fn legacy_mcp_library() -> McpLibrary {
+    fs::read_to_string(legacy_mcp_path())
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default()
 }
 
-fn save_mcp_library(lib: &McpLibrary) -> Result<()> {
-    let path = mcp_path();
+fn write_private_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, serde_json::to_string_pretty(lib)?)?;
+    fs::write(&tmp, serde_json::to_string_pretty(value)?)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
     }
-    fs::rename(&tmp, &path)?;
+    fs::rename(&tmp, path)?;
     Ok(())
+}
+
+fn save_legacy_mcp_library(lib: &McpLibrary) -> Result<()> {
+    write_private_json(&legacy_mcp_path(), lib)
+}
+
+pub fn installed_catalog() -> InstalledCatalog {
+    fs::read_to_string(catalog_path())
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_installed_catalog(catalog: &InstalledCatalog) -> Result<()> {
+    let mut catalog = catalog.clone();
+    catalog.version = 1;
+    write_private_json(&catalog_path(), &catalog)
+}
+
+fn record_installed_skills(skills: &[InstalledSkill]) -> Result<()> {
+    let mut catalog = installed_catalog();
+    let now = crate::models::now_secs();
+    for skill in skills {
+        catalog.skills.insert(
+            skill.id.clone(),
+            InstalledEntry {
+                source: skill.source.clone(),
+                installed_at: now,
+            },
+        );
+    }
+    save_installed_catalog(&catalog)
+}
+
+fn record_installed_server(name: &str, source: &str) -> Result<()> {
+    let mut catalog = installed_catalog();
+    catalog.servers.insert(
+        name.to_string(),
+        InstalledEntry {
+            source: source.to_string(),
+            installed_at: crate::models::now_secs(),
+        },
+    );
+    save_installed_catalog(&catalog)
+}
+
+/// Provenance entries joined with the live native config state.
+pub fn installed_servers() -> Vec<InstalledServer> {
+    let catalog = installed_catalog();
+    let mut out = Vec::new();
+    for (name, entry) in &catalog.servers {
+        let config = crate::config_edit::read_native_server(name).ok().flatten();
+        let disabled = config
+            .as_ref()
+            .and_then(|cfg| cfg.get("disabled"))
+            .and_then(Value::as_bool);
+        out.push(InstalledServer {
+            name: name.clone(),
+            source: entry.source.clone(),
+            installed_at: entry.installed_at,
+            native: config.is_some(),
+            disabled,
+            config,
+        });
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// Compatibility shape for callers that expect `{servers: {name: config}}`.
+pub fn installed_mcp_library() -> McpLibrary {
+    let mut lib = McpLibrary::default();
+    for server in installed_servers() {
+        if let Some(config) = server.config {
+            lib.servers.insert(server.name, config);
+        }
+    }
+    lib
 }
 
 pub fn valid_name(name: &str) -> bool {
@@ -376,18 +497,18 @@ fn install_catalog(
     }
 
     for (_, final_id) in &staged {
-        let dest = skills_dir().join(final_id);
+        let dest = native_skills_dir().join(final_id);
         if dest.exists() && !force {
             bail!("skill '{final_id}' already exists (use force to replace it)");
         }
     }
 
-    fs::create_dir_all(skills_dir())?;
+    fs::create_dir_all(native_skills_dir())?;
     let mut out = Vec::new();
     for (stage, final_id) in staged {
         let files = count_files(&stage);
         let bytes = count_bytes(&stage);
-        let dest = skills_dir().join(&final_id);
+        let dest = native_skills_dir().join(&final_id);
         if dest.exists() {
             fs::remove_dir_all(&dest)?;
         }
@@ -400,6 +521,7 @@ fn install_catalog(
             bytes,
         });
     }
+    record_installed_skills(&out)?;
     let _ = fs::remove_dir_all(tmp);
     Ok(out)
 }
@@ -521,24 +643,26 @@ pub fn add_skills(source: &str, id: Option<&str>, force: bool) -> Result<Vec<Ins
 
     let files = count_files(&stage);
     let bytes = count_bytes(&stage);
-    let dest = skills_dir().join(&id);
+    let dest = native_skills_dir().join(&id);
     if dest.exists() && !force {
         let _ = fs::remove_dir_all(&tmp);
         bail!("skill '{id}' already exists (use force to replace it)");
     }
-    fs::create_dir_all(skills_dir())?;
+    fs::create_dir_all(native_skills_dir())?;
     if dest.exists() {
         fs::remove_dir_all(&dest)?;
     }
     fs::rename(&stage, &dest)?;
     let _ = fs::remove_dir_all(&tmp);
-    Ok(vec![InstalledSkill {
+    let installed = InstalledSkill {
         id,
         path: dest,
         source: source_label,
         files,
         bytes,
-    }])
+    };
+    record_installed_skills(std::slice::from_ref(&installed))?;
+    Ok(vec![installed])
 }
 
 fn skill_template(id: &str, description: &str) -> Result<String> {
@@ -588,7 +712,7 @@ fn create_skill_in(
     })
 }
 
-/// Create and install a new skill scaffold in the managed library.
+/// Create and install a new skill scaffold in the native skills root.
 pub fn create_skill(id: &str, description: &str, force: bool) -> Result<InstalledSkill> {
     if id.trim().is_empty() {
         bail!("skill id is empty");
@@ -597,7 +721,9 @@ pub fn create_skill(id: &str, description: &str, force: bool) -> Result<Installe
     if !valid_name(&id) {
         bail!("invalid skill id '{id}'");
     }
-    create_skill_in(&skills_dir(), &id, description, force)
+    let skill = create_skill_in(&native_skills_dir(), &id, description, force)?;
+    record_installed_skills(std::slice::from_ref(&skill))?;
+    Ok(skill)
 }
 
 fn count_files(dir: &Path) -> usize {
@@ -631,36 +757,36 @@ fn count_bytes(dir: &Path) -> u64 {
 }
 
 pub fn list_skills() -> Vec<(String, PathBuf)> {
-    let mut out = Vec::new();
-    if let Ok(entries) = fs::read_dir(skills_dir()) {
-        for e in entries.flatten() {
-            let path = e.path();
-            if path.is_dir() && path.join("SKILL.md").is_file() {
-                out.push((e.file_name().to_string_lossy().to_string(), path));
-            }
-        }
-    }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    out
+    installed_catalog()
+        .skills
+        .into_keys()
+        .map(|id| {
+            let path = native_skills_dir().join(&id);
+            (id, path)
+        })
+        .collect()
 }
 
 pub fn remove_skill(id: &str) -> Result<()> {
     if !valid_name(id) {
         bail!("invalid skill id");
     }
-    let path = skills_dir().join(id);
-    if !path.is_dir() {
-        bail!("skill '{id}' is not in the managed library");
+    let mut catalog = installed_catalog();
+    if catalog.skills.remove(id).is_none() {
+        bail!("skill '{id}' was not installed by OC Context Studio");
     }
-    fs::remove_dir_all(path)?;
-    Ok(())
+    let path = native_skills_dir().join(id);
+    if path.is_dir() {
+        fs::remove_dir_all(path)?;
+    }
+    save_installed_catalog(&catalog)
 }
 
 pub fn remote_config(url: &str, headers: BTreeMap<String, String>) -> Result<Value> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         bail!("URL must start with http:// or https://");
     }
-    let mut cfg = json!({ "type": "remote", "url": url, "disabled": false });
+    let mut cfg = json!({ "type": "remote", "url": url, "disabled": true });
     if !headers.is_empty() {
         cfg["headers"] = json!(headers);
     }
@@ -675,7 +801,7 @@ pub fn local_config(
     if command.is_empty() {
         bail!("command is empty");
     }
-    let mut cfg = json!({ "type": "local", "command": command, "disabled": false });
+    let mut cfg = json!({ "type": "local", "command": command, "disabled": true });
     if !env.is_empty() {
         cfg["environment"] = json!(env);
     }
@@ -685,7 +811,7 @@ pub fn local_config(
     Ok(cfg)
 }
 
-pub fn add_mcp(name: &str, config: Value, force: bool) -> Result<()> {
+pub fn add_mcp(name: &str, mut config: Value, force: bool) -> Result<PathBuf> {
     let name = name.trim();
     if !valid_name(name) {
         bail!("invalid server name (letters, digits, '-', '_')");
@@ -696,21 +822,261 @@ pub fn add_mcp(name: &str, config: Value, force: bool) -> Result<()> {
     if !config.get("url").is_some() && !config.get("command").is_some() {
         bail!("server configuration needs a url or a command");
     }
-    let mut lib = mcp_library();
-    if lib.servers.contains_key(name) && !force {
-        bail!("MCP server '{name}' already exists (use force to replace it)");
+    if config.get("disabled").is_none() {
+        config["disabled"] = json!(true);
     }
-    lib.servers.insert(name.to_string(), config);
-    save_mcp_library(&lib)
+    let path = crate::config_edit::upsert_native_server(name, &config, force)?;
+    let source = config.get("type").and_then(Value::as_str).unwrap_or("mcp");
+    record_installed_server(name, source)?;
+    Ok(path)
 }
 
 pub fn remove_mcp(name: &str) -> Result<bool> {
-    let mut lib = mcp_library();
-    let removed = lib.servers.remove(name).is_some();
+    let name = name.trim();
+    if !valid_name(name) {
+        bail!("invalid server name");
+    }
+    let mut catalog = installed_catalog();
+    if catalog.servers.contains_key(name) {
+        crate::config_edit::remove_native_server(name)?;
+        catalog.servers.remove(name);
+        save_installed_catalog(&catalog)?;
+        return Ok(true);
+    }
+    let mut legacy = legacy_mcp_library();
+    let removed = legacy.servers.remove(name).is_some();
     if removed {
-        save_mcp_library(&lib)?;
+        save_legacy_mcp_library(&legacy)?;
     }
     Ok(removed)
+}
+
+/// Enable or disable a server that OC Context Studio installed in the native
+/// config.
+pub fn set_mcp_enabled(name: &str, enabled: bool) -> Result<PathBuf> {
+    let name = name.trim();
+    if !valid_name(name) {
+        bail!("invalid server name");
+    }
+    if !installed_catalog().servers.contains_key(name) {
+        bail!("MCP server '{name}' was not installed by OC Context Studio");
+    }
+    let mut config = crate::config_edit::read_native_server(name)?.with_context(|| {
+        format!("MCP server '{name}' is missing from the native config; remove and re-add it")
+    })?;
+    config["disabled"] = json!(!enabled);
+    crate::config_edit::upsert_native_server(name, &config, true)
+}
+
+/// Compatibility path for the old `mcp export` command: project a legacy
+/// library server and/or flip the native `disabled` flag for a tracked one.
+pub fn export_mcp(name: &str, enabled: bool, force: bool) -> Result<PathBuf> {
+    let name = name.trim();
+    if !valid_name(name) {
+        bail!("invalid server name");
+    }
+    if installed_catalog().servers.contains_key(name) {
+        let mut config = crate::config_edit::read_native_server(name)?.with_context(|| {
+            format!("MCP server '{name}' is missing from the native config; remove and re-add it")
+        })?;
+        config["disabled"] = json!(!enabled);
+        return crate::config_edit::upsert_native_server(name, &config, true);
+    }
+    let mut legacy = legacy_mcp_library();
+    let Some(mut config) = legacy.servers.remove(name) else {
+        bail!("'{name}' is not installed in the native config or the legacy library");
+    };
+    config["disabled"] = json!(!enabled);
+    let path = crate::config_edit::upsert_native_server(name, &config, force)?;
+    record_installed_server(name, "legacy-library")?;
+    save_legacy_mcp_library(&legacy)?;
+    Ok(path)
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProjectionReport {
+    pub backup: Option<PathBuf>,
+    pub skills: Vec<String>,
+    pub servers: Vec<String>,
+    pub skipped: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+fn list_legacy_skill_ids() -> Vec<String> {
+    let mut out = Vec::new();
+    if let Ok(entries) = fs::read_dir(legacy_skills_dir()) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() && path.join("SKILL.md").is_file() {
+                out.push(entry.file_name().to_string_lossy().to_string());
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Legacy entries that still need explicit migration (the deprecated
+/// `ocstudio` self MCP is excluded because it is never projected).
+pub fn legacy_pending() -> (Vec<String>, Vec<String>) {
+    let skills = list_legacy_skill_ids();
+    let servers = legacy_mcp_library()
+        .servers
+        .into_keys()
+        .filter(|name| name != crate::inventory::LEGACY_SELF_MCP)
+        .collect();
+    (skills, servers)
+}
+
+/// Project legacy `library/skills` and `library/mcp.json` entries into the
+/// active native roots/config. Existing native entries are never replaced
+/// without `force`; a backup of the legacy library is made first.
+pub fn project_legacy(force: bool) -> Result<ProjectionReport> {
+    let skill_ids = list_legacy_skill_ids();
+    let mut legacy = legacy_mcp_library();
+    let server_names: Vec<String> = legacy.servers.keys().cloned().collect();
+    let mut report = ProjectionReport {
+        backup: None,
+        skills: Vec::new(),
+        servers: Vec::new(),
+        skipped: Vec::new(),
+        warnings: Vec::new(),
+    };
+    if skill_ids.is_empty() && server_names.is_empty() {
+        return Ok(report);
+    }
+
+    let backup = studio_root().join("library/backups").join(format!(
+        "legacy-{}-{}",
+        crate::models::now_secs(),
+        std::process::id()
+    ));
+    fs::create_dir_all(&backup)?;
+    if legacy_skills_dir().is_dir() {
+        let mut files = 0;
+        let mut bytes = 0;
+        copy_tree(
+            &legacy_skills_dir(),
+            &backup.join("skills"),
+            &mut files,
+            &mut bytes,
+            0,
+        )?;
+    }
+    if legacy_mcp_path().is_file() {
+        fs::copy(legacy_mcp_path(), backup.join("mcp.json"))?;
+    }
+    report.backup = Some(backup.clone());
+
+    let mut catalog = installed_catalog();
+    let now = crate::models::now_secs();
+    let mut migrated_skills = Vec::new();
+    let mut migrated_servers = Vec::new();
+
+    for id in skill_ids {
+        if !valid_name(&id) {
+            report
+                .warnings
+                .push(format!("skill '{id}': invalid name, skipped"));
+            continue;
+        }
+        let source = legacy_skills_dir().join(&id);
+        let dest = native_skills_dir().join(&id);
+        if dest.exists() {
+            if !force {
+                report
+                    .skipped
+                    .push(format!("skill {id}: native destination already exists"));
+                continue;
+            }
+            let conflict_backup = backup.join("native-skills").join(&id);
+            let mut files = 0;
+            let mut bytes = 0;
+            if let Err(error) = copy_tree(&dest, &conflict_backup, &mut files, &mut bytes, 0) {
+                report.warnings.push(format!(
+                    "skill '{id}': could not back up the native destination: {error:#}"
+                ));
+                continue;
+            }
+            fs::remove_dir_all(&dest)?;
+        }
+        let mut files = 0;
+        let mut bytes = 0;
+        if let Err(error) = copy_tree(&source, &dest, &mut files, &mut bytes, 0) {
+            let _ = fs::remove_dir_all(&dest);
+            report.warnings.push(format!("skill '{id}': {error:#}"));
+            continue;
+        }
+        catalog.skills.insert(
+            id.clone(),
+            InstalledEntry {
+                source: "legacy-library".into(),
+                installed_at: now,
+            },
+        );
+        migrated_skills.push(id.clone());
+        report.skills.push(id);
+    }
+
+    for name in server_names {
+        if name == crate::inventory::LEGACY_SELF_MCP {
+            report.skipped.push(format!(
+                "server {name}: deprecated legacy self MCP, not projected"
+            ));
+            migrated_servers.push(name);
+            continue;
+        }
+        let Some(mut config) = legacy.servers.get(&name).cloned() else {
+            continue;
+        };
+        match crate::config_edit::read_native_server(&name) {
+            Ok(Some(_)) if !force => {
+                report
+                    .skipped
+                    .push(format!("server {name}: native entry already exists"));
+                continue;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                report.warnings.push(format!(
+                    "server '{name}': could not read native config: {error:#}"
+                ));
+                continue;
+            }
+        }
+        config["disabled"] = json!(true);
+        match crate::config_edit::upsert_native_server(&name, &config, force) {
+            Ok(_) => {
+                catalog.servers.insert(
+                    name.clone(),
+                    InstalledEntry {
+                        source: "legacy-library".into(),
+                        installed_at: now,
+                    },
+                );
+                migrated_servers.push(name.clone());
+                report.servers.push(name);
+            }
+            Err(error) => {
+                report.warnings.push(format!("server '{name}': {error:#}"));
+            }
+        }
+    }
+
+    save_installed_catalog(&catalog)?;
+    for id in &migrated_skills {
+        let path = legacy_skills_dir().join(id);
+        if path.is_dir() {
+            fs::remove_dir_all(path)?;
+        }
+    }
+    for name in &migrated_servers {
+        legacy.servers.remove(name);
+    }
+    if !migrated_servers.is_empty() {
+        save_legacy_mcp_library(&legacy)?;
+    }
+    Ok(report)
 }
 
 #[cfg(test)]

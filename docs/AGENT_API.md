@@ -35,13 +35,15 @@ setups:
 
 ```sh
 ocstudio-cli mcp add-local ocstudio -- ocstudio-cli mcp serve --allow-mutations
+ocstudio-cli mcp enable ocstudio
 ocstudio-cli profile set <profile> --add-mcp ocstudio
 ocstudio-cli apply <profile>
 ```
 
-Omit `--allow-mutations` for a read-only surface. The managed library is still
-profile-only; use `ocstudio-cli mcp export ocstudio --enable` if a plain
-OpenCode session should discover the server too.
+Omit `--allow-mutations` for a read-only surface. The add command writes the
+native config disabled by default; `mcp enable` lets plain OpenCode sessions
+connect. Prefer the plugin package; the legacy studio library is migration-only
+now (`ocstudio-cli library project`).
 
 ### Architecture
 
@@ -82,13 +84,13 @@ Tools that change state or run work:
 | `profile_set` | Add/remove skills or MCP servers, set model/window/description, then re-apply |
 | `profile_new` | Create a profile from `full`, `lean`, `empty` or an existing profile, then apply |
 | `profile_delete` | Delete a profile and its generated files |
-| `skill_new` | Create and install a starter `SKILL.md` in the managed library |
+| `skill_new` | Create and install a starter `SKILL.md` in the native skills root |
 | `skill_add` | Install a skill from a local path, URL, GitHub source or catalog |
-| `skill_remove` | Remove a managed skill |
-| `mcp_add_local` | Add a local (stdio) MCP server |
-| `mcp_add_remote` | Add a remote (Streamable HTTP) MCP server |
-| `mcp_export` | Copy a managed server into the global OpenCode config (explicit global write) |
-| `mcp_remove` | Remove a managed server |
+| `skill_remove` | Remove a studio-installed skill from the native skills root |
+| `mcp_add_local` | Add a local (stdio) MCP server to the native config (disabled by default) |
+| `mcp_add_remote` | Add a remote (Streamable HTTP) MCP server to the native config (disabled by default) |
+| `mcp_export` | Deprecated: project a legacy server or flip a tracked native server's disabled flag |
+| `mcp_remove` | Remove a studio-installed server from the native config |
 | `apply` | Write a profile's agent and isolated runtime config |
 | `revert` | Remove a profile's generated agent and runtime files |
 | `measure` | Probe MCP server instructions and cache token costs |

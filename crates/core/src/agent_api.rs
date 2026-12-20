@@ -4,7 +4,7 @@
 //! MCP stdio server in `mcp_server` is the first transport; a future HTTP or
 //! REST adapter can reuse this module without reimplementing the operations.
 
-use crate::{apply, config_edit, doctor, inventory, library, measure, models, ops, profile};
+use crate::{apply, doctor, inventory, library, measure, models, ops, profile};
 use anyhow::{Context, Result};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -358,7 +358,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "skill_list",
-            description: "List skills in the managed library.",
+            description: "List skills installed by OC Context Studio in the native skills root.",
             input_schema: object(json!({}), &[]),
             read_only: true,
             destructive: false,
@@ -366,7 +366,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "skill_new",
-            description: "Create and install a starter SKILL.md in the managed library.",
+            description: "Create a starter SKILL.md in the native OpenCode skills root.",
             input_schema: object(
                 json!({
                     "id": string("Skill id; slugified on install."),
@@ -396,15 +396,15 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "skill_remove",
-            description: "Remove a skill from the managed library.",
-            input_schema: object(json!({ "id": string("Managed skill id.") }), &["id"]),
+            description: "Remove a skill installed by OC Context Studio from the native skills root.",
+            input_schema: object(json!({ "id": string("Installed skill id.") }), &["id"]),
             read_only: false,
             destructive: true,
             open_world: false,
         },
         ToolSpec {
             name: "mcp_list",
-            description: "List MCP servers in the managed library.",
+            description: "List native MCP servers installed by OC Context Studio.",
             input_schema: object(json!({}), &[]),
             read_only: true,
             destructive: false,
@@ -412,7 +412,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "mcp_add_local",
-            description: "Add a local (stdio) MCP server to the managed library.",
+            description: "Add a local (stdio) MCP server to the native config (disabled by default).",
             input_schema: object(
                 json!({
                     "name": string("Server name."),
@@ -429,7 +429,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "mcp_add_remote",
-            description: "Add a remote (Streamable HTTP) MCP server to the managed library.",
+            description: "Add a remote (Streamable HTTP) MCP server to the native config (disabled by default).",
             input_schema: object(
                 json!({
                     "name": string("Server name."),
@@ -445,7 +445,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "mcp_export",
-            description: "Copy a managed MCP server into the global OpenCode config (explicit global write).",
+            description: "Deprecated compatibility: project a legacy server or flip a tracked native server's disabled flag.",
             input_schema: object(
                 json!({
                     "name": string("Managed server name."),
@@ -460,8 +460,8 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "mcp_remove",
-            description: "Remove an MCP server from the managed library.",
-            input_schema: object(json!({ "name": string("Managed server name.") }), &["name"]),
+            description: "Remove a server installed by OC Context Studio from the native config.",
+            input_schema: object(json!({ "name": string("Installed server name.") }), &["name"]),
             read_only: false,
             destructive: true,
             open_world: false,
@@ -650,7 +650,7 @@ pub fn call_tool(name: &str, args: Value) -> Result<Value, ToolError> {
         }
         "mcp_list" => {
             let _: Value = parse(args)?;
-            Ok(serde_json::to_value(library::mcp_library())?)
+            Ok(serde_json::to_value(library::installed_mcp_library())?)
         }
         "mcp_add_local" => {
             let args: McpAddLocalArgs = parse(args)?;
@@ -666,7 +666,7 @@ pub fn call_tool(name: &str, args: Value) -> Result<Value, ToolError> {
         }
         "mcp_export" => {
             let args: McpExportArgs = parse(args)?;
-            let path = config_edit::export_mcp(&args.name, args.enable, args.force)?;
+            let path = library::export_mcp(&args.name, args.enable, args.force)?;
             Ok(json!({
                 "name": args.name,
                 "path": path,

@@ -53,6 +53,9 @@ jobs:
           ./target/release/ocstudio-cli --help > /dev/null
           ./target/release/ocstudio --help | grep -q usage
 
+      - name: Native library contract
+        run: scripts/library-contract.sh target/release/ocstudio-cli
+
       - name: Download and verify stable OpenCode
         run: |
           set -euo pipefail

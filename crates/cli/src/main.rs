@@ -57,7 +57,9 @@ fn complete_managed_skills(current: &OsStr) -> Vec<CompletionCandidate> {
 
 fn complete_managed_mcps(current: &OsStr) -> Vec<CompletionCandidate> {
     candidates(
-        ocstudio_core::library::mcp_library().servers.into_keys(),
+        ocstudio_core::library::installed_servers()
+            .into_iter()
+            .map(|server| server.name),
         current,
     )
 }
@@ -151,15 +153,20 @@ enum Cmd {
         #[arg(long)]
         cwd: Option<PathBuf>,
     },
-    /// Onboard or create skills in the managed library.
+    /// Install or create skills in the native OpenCode skills root.
     Skill {
         #[command(subcommand)]
         cmd: SkillCmd,
     },
-    /// Onboard MCP servers or serve ocstudio as an MCP server.
+    /// Install/toggle MCP servers in the native config or serve ocstudio as MCP.
     Mcp {
         #[command(subcommand)]
         cmd: McpCmd,
+    },
+    /// Migrate legacy studio library entries into native roots/config.
+    Library {
+        #[command(subcommand)]
+        cmd: LibraryCmd,
     },
     /// Test a model connection with a tiny isolated prompt.
     TestModel {
@@ -278,7 +285,7 @@ enum ProfileCmd {
 
 #[derive(Subcommand)]
 enum SkillCmd {
-    /// Install a skill from a local path, an HTTPS URL or github:owner/repo[/path].
+    /// Install a skill into the native OpenCode skills root.
     #[command(alias = "install")]
     Add {
         #[arg(value_hint = clap::ValueHint::AnyPath)]
@@ -288,7 +295,7 @@ enum SkillCmd {
         #[arg(long)]
         force: bool,
     },
-    /// Create and install a new SKILL.md in the managed library.
+    /// Create and install a new SKILL.md in the native skills root.
     #[command(alias = "create")]
     New {
         id: String,
@@ -297,9 +304,9 @@ enum SkillCmd {
         #[arg(long)]
         force: bool,
     },
-    /// List managed skills.
+    /// List skills installed by OC Context Studio.
     List,
-    /// Remove a managed skill.
+    /// Remove an installed skill from the native skills root.
     Remove {
         #[arg(add = ArgValueCompleter::new(complete_managed_skills))]
         id: String,
@@ -318,7 +325,7 @@ enum McpCmd {
         #[arg(long)]
         allow_mutations: bool,
     },
-    /// Add a remote (Streamable HTTP) MCP server.
+    /// Add a remote (Streamable HTTP) MCP server to the native config.
     AddRemote {
         name: String,
         #[arg(long)]
@@ -328,8 +335,11 @@ enum McpCmd {
         header: Vec<String>,
         #[arg(long)]
         force: bool,
+        /// Write the server enabled instead of disabled.
+        #[arg(long)]
+        enable: bool,
     },
-    /// Add a local (stdio) MCP server: ocstudio-cli mcp add-local NAME -- cmd args
+    /// Add a local (stdio) MCP server to the native config.
     AddLocal {
         name: String,
         #[arg(long = "env", action = clap::ArgAction::Append)]
@@ -338,10 +348,13 @@ enum McpCmd {
         cwd: Option<String>,
         #[arg(long)]
         force: bool,
+        /// Write the server enabled instead of disabled.
+        #[arg(long)]
+        enable: bool,
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
-    /// Copy a managed server into the global OpenCode config (disabled by default).
+    /// Deprecated: project a legacy server or flip a tracked native server.
     Export {
         #[arg(add = ArgValueCompleter::new(complete_managed_mcps))]
         name: String,
@@ -351,12 +364,34 @@ enum McpCmd {
         #[arg(long)]
         force: bool,
     },
-    /// List managed MCP servers.
+    /// Enable a server installed in the native config.
+    Enable {
+        #[arg(add = ArgValueCompleter::new(complete_managed_mcps))]
+        name: String,
+    },
+    /// Disable a server installed in the native config.
+    Disable {
+        #[arg(add = ArgValueCompleter::new(complete_managed_mcps))]
+        name: String,
+    },
+    /// List MCP servers installed by OC Context Studio and their native state.
     List,
-    /// Remove a managed MCP server.
+    /// Remove an installed MCP server from the native config.
     Remove {
         #[arg(add = ArgValueCompleter::new(complete_managed_mcps))]
         name: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum LibraryCmd {
+    /// Project legacy library skills/servers into native roots/config.
+    Project {
+        /// Replace existing native destinations after backing them up.
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -682,6 +717,13 @@ fn run() -> Result<()> {
                 for (id, path) in ocstudio_core::library::list_skills() {
                     println!("{id:<24} {}", path.display());
                 }
+                let (legacy, _) = ocstudio_core::library::legacy_pending();
+                if !legacy.is_empty() {
+                    println!(
+                        "\nlegacy library skills are not loaded: {}. Run `ocstudio-cli library project`.",
+                        legacy.len()
+                    );
+                }
             }
             SkillCmd::Remove { id } => {
                 ocstudio_core::library::remove_skill(&id)?;
@@ -701,63 +743,141 @@ fn run() -> Result<()> {
                 url,
                 header,
                 force,
+                enable,
             } => {
                 let headers = ops::kv(&header)?;
-                let cfg = ocstudio_core::library::remote_config(&url, headers)?;
-                ocstudio_core::library::add_mcp(&name, cfg, force)?;
-                println!("added remote MCP server {name}");
+                let mut cfg = ocstudio_core::library::remote_config(&url, headers)?;
+                if enable {
+                    cfg["disabled"] = serde_json::json!(false);
+                }
+                let path = ocstudio_core::library::add_mcp(&name, cfg, force)?;
+                println!(
+                    "added remote MCP server {name} to {} ({})",
+                    path.display(),
+                    if enable { "enabled" } else { "disabled" }
+                );
             }
             McpCmd::AddLocal {
                 name,
                 env,
                 cwd,
                 force,
+                enable,
                 command,
             } => {
                 let env = ops::kv(&env)?;
-                let cfg = ocstudio_core::library::local_config(command, env, cwd)?;
-                ocstudio_core::library::add_mcp(&name, cfg, force)?;
-                println!("added local MCP server {name}");
+                let mut cfg = ocstudio_core::library::local_config(command, env, cwd)?;
+                if enable {
+                    cfg["disabled"] = serde_json::json!(false);
+                }
+                let path = ocstudio_core::library::add_mcp(&name, cfg, force)?;
+                println!(
+                    "added local MCP server {name} to {} ({})",
+                    path.display(),
+                    if enable { "enabled" } else { "disabled" }
+                );
             }
             McpCmd::Export {
                 name,
                 enable,
                 force,
             } => {
-                let path = ocstudio_core::config_edit::export_mcp(&name, enable, force)?;
+                let path = ocstudio_core::library::export_mcp(&name, enable, force)?;
                 println!(
-                    "exported {name} to {} ({})",
+                    "projected {name} to {} ({})",
                     path.display(),
                     if enable { "enabled" } else { "disabled" }
                 );
             }
+            McpCmd::Enable { name } => {
+                let path = ocstudio_core::library::set_mcp_enabled(&name, true)?;
+                println!("enabled {name} in {}", path.display());
+            }
+            McpCmd::Disable { name } => {
+                let path = ocstudio_core::library::set_mcp_enabled(&name, false)?;
+                println!("disabled {name} in {}", path.display());
+            }
             McpCmd::List => {
-                for (name, cfg) in ocstudio_core::library::mcp_library().servers {
-                    let kind = cfg
-                        .get("type")
+                for server in ocstudio_core::library::installed_servers() {
+                    let config = server.config.as_ref();
+                    let kind = config
+                        .and_then(|cfg| cfg.get("type"))
                         .and_then(|x| x.as_str())
-                        .unwrap_or("unknown");
-                    let target = cfg
-                        .get("url")
+                        .unwrap_or("-");
+                    let target = config
+                        .and_then(|cfg| cfg.get("url"))
                         .and_then(|x| x.as_str())
                         .map(str::to_string)
                         .or_else(|| {
-                            cfg.get("command").and_then(|x| x.as_array()).map(|a| {
-                                a.iter()
-                                    .filter_map(|v| v.as_str())
-                                    .collect::<Vec<_>>()
-                                    .join(" ")
-                            })
+                            config
+                                .and_then(|cfg| cfg.get("command"))
+                                .and_then(|x| x.as_array())
+                                .map(|a| {
+                                    a.iter()
+                                        .filter_map(|v| v.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join(" ")
+                                })
                         })
                         .unwrap_or_default();
-                    println!("{name:<22} {kind:<7} {target}");
+                    let status = if !server.native {
+                        "missing"
+                    } else if server.disabled == Some(false) {
+                        "enabled"
+                    } else {
+                        "disabled"
+                    };
+                    println!(
+                        "{:<22} {:<7} {:<8} {} [{}]",
+                        server.name, kind, status, target, server.source
+                    );
+                }
+                let (_, legacy) = ocstudio_core::library::legacy_pending();
+                if !legacy.is_empty() {
+                    println!(
+                        "\nlegacy library servers are not loaded: {}. Run `ocstudio-cli library project`.",
+                        legacy.len()
+                    );
                 }
             }
             McpCmd::Remove { name } => {
                 if ocstudio_core::library::remove_mcp(&name)? {
                     println!("removed {name}");
                 } else {
-                    println!("no managed server named {name}");
+                    println!("no installed server named {name}");
+                }
+            }
+        },
+        Cmd::Library { cmd } => match cmd {
+            LibraryCmd::Project { force, json } => {
+                let report = ocstudio_core::library::project_legacy(force)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                } else {
+                    if let Some(backup) = &report.backup {
+                        println!("legacy library backup: {}", backup.display());
+                    }
+                    if !report.skills.is_empty() {
+                        println!("projected skills: {}", report.skills.join(", "));
+                    }
+                    if !report.servers.is_empty() {
+                        println!("projected servers: {}", report.servers.join(", "));
+                    }
+                    for skipped in &report.skipped {
+                        println!("skipped: {skipped}");
+                    }
+                    for warning in &report.warnings {
+                        println!("warning: {warning}");
+                    }
+                    if report.skills.is_empty() && report.servers.is_empty() {
+                        println!("no entries were projected");
+                    } else {
+                        println!(
+                            "projected {} skill(s) and {} server(s); MCP servers are disabled by default; enable with `ocstudio-cli mcp enable NAME`.",
+                            report.skills.len(),
+                            report.servers.len()
+                        );
+                    }
                 }
             }
         },

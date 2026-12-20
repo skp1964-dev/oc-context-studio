@@ -17,11 +17,10 @@
 ## Owner decisions (2026-12-20)
 
 ### P1-D1 — Managed library projection behavior
-- **Status: decided — native-first onboarding** (owner, 2026-12-20).
-  Implementation pending. The library currently lives at
-  `~/.config/ocstudio/library/` and is merged into the inventory/runtime as a
-  hidden skill root and MCP override. It is not visible to plain OpenCode
-  sessions.
+- **Status: decided — native-first onboarding** (owner, 2026-12-20);
+  implemented 2026-12-20. At decision time the library lived at
+  `~/.config/ocstudio/library/` and was merged into the inventory/runtime as a
+  hidden skill root and MCP override.
 - Options presented:
   - **(a) Native-first onboarding (chosen):** `skill add/new` and
     `mcp add-local/add-remote` write directly into the native global skills root
@@ -108,10 +107,9 @@
 
 ## Order of work
 
-1. P1-D1 native-first library projection (next).
-2. Implement P1-D3 snapshot model metadata + comparison and P1-D4 golden tests
-   (no owner-dependent defaults).
-3. P1-D5/P1-D6/P1-D7 documentation and remaining tests.
+1. Implement P1-D3 snapshot model metadata + comparison and P1-D4 remaining
+   golden tests (no owner-dependent defaults).
+2. P1-D5/P1-D6/P1-D7 documentation and remaining tests.
 
 ## Implementation progress (2026-12-20)
 
@@ -137,4 +135,18 @@
   unapply restoration work, the experimental overlay keeps the agent, and
   `launch <profile>` creates a native-agent session. It passes on dev-1500 and
   stable 2.6.4; CI runs it against a checksum-verified stable download.
-- **P1-D1/P1-D3/P1-D5/P1-D6/P1-D7:** pending.
+- **P1-D1 implemented:** `skill add/new` write the active native skills root;
+  `mcp add-local/add-remote` write the active native config disabled by default
+  (`--enable` opts in); `mcp enable/disable` flip the native flag. The studio
+  catalog at `~/.config/ocstudio/library/catalog.json` records provenance only,
+  and inventory/runtime no longer merge the legacy library. `skill remove` /
+  `mcp remove` act only on catalog entries; untracked native items are
+  preserved. `ocstudio-cli library project` migrates legacy skills/servers with
+  a backup, conflict skipping unless `--force` (with native-destination
+  backups), and skips the deprecated `ocstudio` self MCP. Doctor and list
+  commands warn while legacy entries remain. Because native agents do not
+  rewrite config, globally disabled native MCP servers still need `mcp enable`
+  (or a strict-runtime launch) to connect. `scripts/library-contract.sh`
+  verifies installs, catalog safety, enable/disable, untracked preservation and
+  migration; CI runs it.
+- **P1-D3/P1-D5/P1-D6/P1-D7:** pending.

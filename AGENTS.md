@@ -143,10 +143,10 @@ used for inventory tests. `OPENCODE_BIN` overrides the launched binary.
 crates/core/src/inventory.rs   skill roots, frontmatter, config parsing, deny matching
 crates/core/src/measure.rs     MCP initialize probes (stdio + HTTP), cache
 crates/core/src/models.rs      opencode models discovery, cache, recent models
-crates/core/src/library.rs     managed skill/MCP onboarding, HTTP catalogs
+crates/core/src/library.rs     native-first skill/MCP onboarding, catalog, legacy migration
 crates/core/src/agent_api.rs   agent-facing tool catalog and dispatch
 crates/core/src/mcp_server.rs  MCP stdio JSON-RPC server over the tool catalog
-crates/core/src/config_edit.rs comment-preserving JSONC export to global config
+crates/core/src/config_edit.rs comment-preserving JSONC edits to the active config
 crates/core/src/profile.rs     Profile schema, presets, ordered rules, budget
 crates/core/src/apply.rs       agent Markdown, runtime config, launch, Desktop deep links
 crates/core/src/workspace.rs   OpenCode project/session API client, overlay rules
@@ -173,11 +173,12 @@ docs/                          DESIGN.md, PLAN.md, PLUGINS.md, AGENT_API.md,
 2. **MCP tool permission names** are `<server>_<tool>` (normalised by OpenCode).
    Never assume the raw tool name. Per-server denies use `<server>_*` globs.
 3. **Generated files are prefixed `ocstudio-`** and live in
-   `~/.config/opencode/agents/` or `~/.config/ocstudio/runtime/`. Normal apply,
-   onboarding and profile operations must not write
-   `~/.config/opencode/opencode.jsonc`; only explicit user-initiated global
-   export and plugin-registration commands may modify it, through the validated,
-   backed-up, atomic path in invariant 13.
+   `~/.config/opencode/agents/` or `~/.config/ocstudio/runtime/`. Normal apply
+   and profile operations must not write the active OpenCode config; explicit
+   onboarding (`skill add/new`, `mcp add-*`, enable/disable/remove), legacy
+   `library project`, `mcp export` compatibility, and plugin-registration
+   commands may write through the validated, backed-up, atomic path in
+   invariants 9/13.
 4. **Runtime configs list every known server**, with `disabled: true` for the
    unselected ones. Servers merge by name across config documents; omission
    cannot remove a global server.
@@ -192,14 +193,19 @@ docs/                          DESIGN.md, PLAN.md, PLUGINS.md, AGENT_API.md,
 8. **The model list is advisory.** `models.rs` caches `opencode models` output;
    free-typed provider/model strings must be accepted unchanged. Recents are
    capped at 8 and the picker shows the first 3.
-9. **Onboarding is library-only.** Managed skills live in
-   `~/.config/ocstudio/library/skills` and servers in `library/mcp.json`; never
-   write the user's global `opencode.jsonc` from an install. The library is
-   merged into the inventory and runtime configs, not into default sessions.
-   Cap skill trees (5 MB/500 files), skip symlinks, and keep `mcp.json` at 0600.
-   Catalog installs download every entry's files under the same caps; reject
-   unsafe relative paths. Revision target (owner-confirmed 2026-12-20) is a
-   catalog/projection into native roots; this invariant stands until that lands.
+9. **Native-first onboarding; the library is a catalog.** `skill add/new`
+   installs into the active native skills root
+   (`OPENCODE_CONFIG_DIR/skills`, normally `~/.config/opencode/skills`) and
+   `mcp add-*` writes the active native config through `config_edit`. New MCP
+   servers are disabled by default; explicit `--enable` opts in.
+   `~/.config/ocstudio/library/catalog.json` records provenance (0600) and the
+   inventory/runtime no longer merge `library/skills` or `library/mcp.json`.
+   Legacy entries migrate only through explicit `ocstudio-cli library project`
+   (backup first, skip conflicts without `--force`, back up overwritten native
+   destinations, skip the deprecated `ocstudio` self MCP). Never remove
+   untracked native skills/servers; `skill remove`/`mcp remove` act only on
+   catalog entries. Cap skill trees (5 MB/500 files), skip symlinks, and reject
+   unsafe relative paths; downloaded catalog entries keep the same caps.
 10. **The runtime config is a merge, not a replacement.** Start from the
     user's real global config (`dirs::config_dir()/opencode`, not the
     `OPENCODE_CONFIG_DIR` override) so custom providers such as `basalt` stay
@@ -207,7 +213,7 @@ docs/                          DESIGN.md, PLAN.md, PLUGINS.md, AGENT_API.md,
     global `plugins`, `policies` and top-level `permissions`; append the profile
     rules through the generated agent (agent rules run after global rules).
     Merge explicit `skills`/`instructions` sources with the discovered global
-    skills dir, managed library and instruction files. Strip literal provider
+    skills dir and instruction files. Strip literal provider
     credentials (`settings.apiKey`, TLS passphrase, sensitive literal headers)
     from the copy; keep `{env:...}`/`{identity:...}` references — the native
     auth store and inherited environment are the credential source. Write the
@@ -235,10 +241,11 @@ docs/                          DESIGN.md, PLAN.md, PLUGINS.md, AGENT_API.md,
     Clear inherited `OPENCODE_MODEL`/`OPENCODE_CONFIG*`/`OPENCODE_SESSION_ID`.
     Respect explicit `--session`/`--profile`/`--overlay`/`--strict`; session-
     selection args are rejected for native new sessions.
-13. **Global export goes through `config_edit`.** It must validate the edited
-    document with `json5`, verify the server is present, back the original up,
-    and write atomically. Exports default to `disabled: true` to avoid context
-    and connection cost.
+13. **Native config edits go through `config_edit`.** Onboarding, enable/disable/
+    remove, legacy migration, and global export must validate the edited
+    document with `json5`, verify the server, back the original up, and write
+    atomically. New MCP entries default to `disabled: true` to avoid context and
+    connection cost.
 14. **Connection tests must stay isolated and cheap.** The probe config denies
     every permission (`action: "*"`), has no MCP servers, runs with
     `OPENCODE_CONFIG_DIR` + `--standalone`, uses `--archived`, and is deleted
@@ -315,6 +322,7 @@ cargo build --release
 ./target/release/ocstudio-cli launch demo --strict -- --help   # proves strict env + exec path
 ./target/release/ocstudio-cli revert demo
 scripts/agent-contract.sh target/release/ocstudio-cli /usr/share/opencode-dev/opencode-cli dev-1500
+scripts/library-contract.sh target/release/ocstudio-cli
 ```
 
 For a policy change, verify the isolated config actually reports the reduced
@@ -393,10 +401,13 @@ screenshot if layout changed.
 - **Onboarding paths.** Derive the default skill id from the original source,
   never from the staging directory (`~/.config/ocstudio/tmp/skill`). Resolve
   `~` before reading local paths and never interpolate user input into a shell:
-  `git` and `curl` are invoked with argument vectors.
-- **JSONC export.** Do not rewrite the whole config or drop comments. The editor
+  `git` and `curl` are invoked with argument vectors. Installed skills land in
+  the active native skills root and MCP servers in the active native config;
+  only `library/catalog.json` entries are removable/tracked.
+- **JSONC edits.** Do not rewrite the whole config or drop comments. The editor
   walks strings/comments and only touches `mcp.servers.<name>`; if a test fails,
-  fix the walker rather than falling back to `serde_json` serialization.
+  fix the walker rather than falling back to `serde_json` serialization. Every
+  onboarding/migration/export write goes through this editor with backups.
 - **Parser drift in test output.** The probe consumes `opencode run --format
   json` JSONL (`text`, `step_finish`, `error`). Keep the parser tolerant and
   surface `error.message`, not the whole event.

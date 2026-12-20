@@ -32,10 +32,12 @@ ocstudio-plugin     one OpenCode plugin package: server + RPC + Desktop GUI
   models, then everything `opencode models` reports.
 - **Test a model** with one click: a tiny prompt through a deny-all probe config
   proves the credential and model id work, and reports latency, tokens and cost.
-- **Onboard or create skills** and register MCP servers: install a skill from a
-  local path, an HTTPS URL, a GitHub repository or an OpenCode HTTP catalog, or
-  scaffold a new `SKILL.md` from the CLI, into a managed library; enable items
-  per profile and export managed servers to the global config on demand.
+- **Onboard or create skills** and register MCP servers natively: install a
+  skill from a local path, an HTTPS URL, a GitHub repository or an OpenCode HTTP
+  catalog, or scaffold a new `SKILL.md`, into the native OpenCode skills root;
+  add MCP servers to the native config (disabled by default, `--enable` to opt
+  in). A small studio catalog records provenance, and legacy `library/` entries
+  migrate with `ocstudio-cli library project`.
 - **Plugin package** (`plugins/ocstudio`): one native `plugins` entry provides
   composer commands, a typed RPC contract and a Desktop GUI panel (contract
   1.22). Agent tools are opt-in and read-only; no mutating tool is registered.

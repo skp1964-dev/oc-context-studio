@@ -4,9 +4,9 @@
 //! parsed with `json5` before it is written, and the original is backed up first.
 
 use crate::inventory::opencode_config_dir;
-use crate::library::{mcp_library, valid_name};
+use crate::library::valid_name;
 use anyhow::{bail, Context, Result};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -468,25 +468,44 @@ pub fn write_config_atomic(
     Ok(())
 }
 
-/// Copy a managed server into the global OpenCode config.
-pub fn export_mcp(name: &str, enabled: bool, force: bool) -> Result<PathBuf> {
-    let mut config = mcp_library()
-        .servers
-        .get(name)
-        .cloned()
-        .with_context(|| format!("'{name}' is not in the managed library"))?;
-    config["disabled"] = json!(!enabled);
-
+fn native_config_path() -> PathBuf {
     let dir = opencode_config_dir();
-    let path = if dir.join("opencode.jsonc").is_file() {
+    if dir.join("opencode.jsonc").is_file() {
         dir.join("opencode.jsonc")
     } else if dir.join("opencode.json").is_file() {
         dir.join("opencode.json")
     } else {
         dir.join("opencode.jsonc")
+    }
+}
+
+/// Read `mcp.servers.<name>` from the active native OpenCode config.
+pub fn read_native_server(name: &str) -> Result<Option<Value>> {
+    if !valid_name(name) {
+        bail!("invalid server name");
+    }
+    let path = native_config_path();
+    let Ok(text) = fs::read_to_string(&path) else {
+        return Ok(None);
     };
+    let document: Value =
+        json5::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
+    Ok(document.pointer(&format!("/mcp/servers/{name}")).cloned())
+}
+
+/// Insert or replace `mcp.servers.<name>` in the active native config through
+/// the validated, backed-up, atomic editor.
+pub fn upsert_native_server(name: &str, config: &Value, force: bool) -> Result<PathBuf> {
+    if !valid_name(name) {
+        bail!("invalid server name");
+    }
+    if !config.is_object() {
+        bail!("server configuration must be a JSON object");
+    }
+    let dir = opencode_config_dir();
+    let path = native_config_path();
     let original = fs::read_to_string(&path).unwrap_or_else(|_| "{}\n".to_string());
-    let updated = upsert_server(&original, name, &config, force)?;
+    let updated = upsert_server(&original, name, config, force)?;
 
     json5::from_str::<Value>(&updated).context("edited configuration is not valid JSONC")?;
     let check: Value = json5::from_str(&updated)?;
@@ -494,13 +513,62 @@ pub fn export_mcp(name: &str, enabled: bool, force: bool) -> Result<PathBuf> {
         bail!("inserted server could not be verified");
     }
 
-    write_config_atomic(&dir, &path, &updated, "export")?;
+    write_config_atomic(&dir, &path, &updated, "mcp")?;
     Ok(path)
+}
+
+/// Remove `mcp.servers.<name>` from a JSONC document.
+pub fn remove_server(text: &str, name: &str) -> Result<(String, bool)> {
+    if !valid_name(name) {
+        bail!("invalid server name");
+    }
+    let bytes = text.as_bytes();
+    let root_open = skip_ws(bytes, 0, bytes.len());
+    if bytes.get(root_open) != Some(&b'{') {
+        bail!("configuration is not a JSON object");
+    }
+    let root_close = matching(bytes, root_open, bytes.len()).context("unbalanced JSON object")?;
+    let Some((_, mcp_open, mcp_close)) = find_prop(bytes, root_open, root_close, "mcp") else {
+        return Ok((text.to_string(), false));
+    };
+    let Some((_, servers_open, servers_close)) = find_prop(bytes, mcp_open, mcp_close, "servers")
+    else {
+        return Ok((text.to_string(), false));
+    };
+    let Some((key_start, _, value_close)) = find_prop(bytes, servers_open, servers_close, name)
+    else {
+        return Ok((text.to_string(), false));
+    };
+    Ok((remove_prop(text, key_start, value_close), true))
+}
+
+/// Remove a server from the active native config through the validated editor.
+pub fn remove_native_server(name: &str) -> Result<bool> {
+    if !valid_name(name) {
+        bail!("invalid server name");
+    }
+    let dir = opencode_config_dir();
+    let path = native_config_path();
+    let Ok(original) = fs::read_to_string(&path) else {
+        return Ok(false);
+    };
+    let (updated, removed) = remove_server(&original, name)?;
+    if !removed {
+        return Ok(false);
+    }
+    json5::from_str::<Value>(&updated).context("edited configuration is not valid JSONC")?;
+    let check: Value = json5::from_str(&updated)?;
+    if check.pointer(&format!("/mcp/servers/{name}")).is_some() {
+        bail!("removed server could not be verified");
+    }
+    write_config_atomic(&dir, &path, &updated, "mcp-remove")?;
+    Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     const CONFIG: &str = r#"{
   // keep this comment
@@ -530,6 +598,19 @@ mod tests {
             parsed["mcp"]["servers"]["existing"]["url"],
             "https://one.example/mcp"
         );
+    }
+
+    #[test]
+    fn removes_a_server_and_preserves_comments() {
+        let (out, removed) = remove_server(CONFIG, "existing").unwrap();
+        assert!(removed);
+        assert!(out.contains("// keep this comment"));
+        let parsed: Value = json5::from_str(&out).unwrap();
+        assert!(parsed.pointer("/mcp/servers/existing").is_none());
+
+        let (same, removed) = remove_server(CONFIG, "missing").unwrap();
+        assert!(!removed);
+        assert_eq!(same, CONFIG);
     }
 
     #[test]

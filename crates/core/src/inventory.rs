@@ -119,7 +119,7 @@ pub struct Server {
     pub legacy: bool,
     /// A native policy hard-denies this server (`mcp.use`).
     pub policy_denied: bool,
-    /// "config" for OpenCode configuration, "managed" for the studio library.
+    /// "config" for OpenCode configuration, "native" for live native tool groups.
     pub source: String,
     pub tokens: usize,
     /// True when `tokens` came from a real `initialize` probe.
@@ -180,7 +180,6 @@ fn skill_roots(cwd: &Path) -> Vec<(String, PathBuf)> {
         ("claude", h.join(".claude/skills")),
         ("agents", h.join(".agents/skills")),
         ("opencode", opencode_config_dir().join("skills")),
-        ("managed", crate::library::skills_dir()),
     ] {
         push(label, p, &mut roots, &mut seen);
     }
@@ -622,14 +621,6 @@ fn scan_inner(cwd: &Path, use_native_cache: bool) -> Inventory {
     for p in policy_order {
         if let Some(v) = parse_config(p) {
             collect_policies(&v, &mut policies);
-        }
-    }
-
-    // Managed servers from the onboarding library override same-named config
-    // entries for profile launches.
-    for (name, cfg) in crate::library::mcp_library().servers {
-        if let Some(server) = server_from_value(&name, &cfg, "managed", false) {
-            servers.insert(name, server);
         }
     }
 

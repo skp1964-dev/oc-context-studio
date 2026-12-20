@@ -1,7 +1,6 @@
 use anyhow::Result;
 use eframe::egui;
 use egui::{Color32, RichText};
-use ocstudio_core::config_edit;
 use ocstudio_core::doctor::{doctor, Level};
 use ocstudio_core::library::{self, InstalledSkill};
 use ocstudio_core::measure::{self, Measurement};
@@ -540,7 +539,8 @@ impl App {
                         o.busy = false;
                         o.error = false;
                         o.result = Some(format!(
-                            "Added '{name}' to ~/.config/ocstudio/library/mcp.json"
+                            "Added '{name}' to the native OpenCode config (disabled by default). \
+                             Enable it with `ocstudio-cli mcp enable {name}`."
                         ));
                     }
                 }
@@ -1112,7 +1112,6 @@ impl eframe::App for App {
         let mut action: Option<Action> = None;
         let mut measure_req: Option<bool> = None;
         let mut test_req: Option<String> = None;
-        let mut export_req: Option<String> = None;
         let mut pick_folder = false;
         let mut open_launcher = false;
 
@@ -1474,7 +1473,7 @@ impl eframe::App for App {
                             .button("Add skill…")
                             .on_hover_text(
                                 "Onboard a skill from a local path, an HTTPS URL or \
-                                 github:owner/repo[/path] into the managed library.",
+                                 github:owner/repo[/path] into the native OpenCode skills root.",
                             )
                             .clicked()
                         {
@@ -1594,7 +1593,7 @@ impl eframe::App for App {
                             .button("Add MCP…")
                             .on_hover_text(
                                 "Onboard a remote (HTTP) or local (stdio) MCP server into the \
-                                 managed library.",
+                                 native OpenCode config (disabled by default).",
                             )
                             .clicked()
                         {
@@ -1623,7 +1622,7 @@ impl eframe::App for App {
                         if self.measuring {
                             ui.spinner().on_hover_text("Measuring MCP servers…");
                         }
-                        ui.small("Unselected servers are disabled in the launched profile.")
+                        ui.small("Unselected servers are denied by the profile (tools blocked); strict mode also disables their connections.")
                             .on_hover_text(
                                 "The runtime config writes `disabled: true` for every server not \
                                  selected, so it neither connects nor contributes instructions.",
@@ -1670,26 +1669,15 @@ impl eframe::App for App {
                                             "Local stdio MCP server."
                                         },
                                     );
-                                    if s.source == "managed" {
-                                        ui.small(RichText::new("[managed]").color(
-                                            Color32::from_rgb(90, 180, 110),
+                                    if s.disabled {
+                                        ui.small(RichText::new("[disabled]").color(
+                                            Color32::from_rgb(180, 140, 80),
                                         ))
                                         .on_hover_text(
-                                            "Onboarded into ~/.config/ocstudio/library; the global \
-                                             OpenCode config is unchanged.",
+                                            "Disabled in the native OpenCode config. Enable it \
+                                             with `ocstudio-cli mcp enable NAME` (or edit the \
+                                             config); strict profiles can still enable it.",
                                         );
-                                        if ui
-                                            .small_button("export")
-                                            .on_hover_text(
-                                                "Copy this server into the global OpenCode config as \
-                                                 disabled (no context cost). The config is backed up \
-                                                 first; use the CLI with --force to replace an \
-                                                 existing entry or --enable to activate it.",
-                                            )
-                                            .clicked()
-                                        {
-                                            export_req = Some(s.name.clone());
-                                        }
                                     }
                                     let cost = if s.measured {
                                         format!("{:>5}t", s.tokens)
@@ -1942,13 +1930,14 @@ impl eframe::App for App {
                                             .desired_width(180.0),
                                     );
                                     ui.checkbox(&mut o.force, "Overwrite").on_hover_text(
-                                        "Replace an existing managed skill with the same id.",
+                                        "Replace an existing native skill with the same id.",
                                     );
                                 });
                                 ui.separator();
                                 ui.small(
-                                    "Installs into ~/.config/ocstudio/library/skills. OpenCode's \
-                                     global config is not modified; select it in a profile to use it.",
+                                    "Installs into the native OpenCode skills root \
+                                     (~/.config/opencode/skills). Select it in a profile to make \
+                                     it visible to the native profile agent.",
                                 );
                             }
                             OnboardKind::Mcp => {
@@ -1968,7 +1957,9 @@ impl eframe::App for App {
                                     ui.radio_value(&mut o.remote, true, "Remote (HTTP)")
                                         .on_hover_text("Streamable HTTP MCP endpoint.");
                                     ui.radio_value(&mut o.remote, false, "Local (stdio)")
-                                        .on_hover_text("A command OpenCode starts for the session.");
+                                        .on_hover_text(
+                                            "A command OpenCode starts for the session.",
+                                        );
                                 });
                                 if o.remote {
                                     ui.label("URL").on_hover_text(
@@ -2019,8 +2010,9 @@ impl eframe::App for App {
                                 }
                                 ui.separator();
                                 ui.small(
-                                    "Stored in ~/.config/ocstudio/library/mcp.json and used by \
-                                     profiles launched here; the global config is not modified.",
+                                    "Adds to the native OpenCode config \
+                                     (~/.config/opencode/opencode.jsonc), disabled by default. \
+                                     Enable it with `ocstudio-cli mcp enable NAME`.",
                                 );
                             }
                         }
@@ -2030,10 +2022,7 @@ impl eframe::App for App {
                                 OnboardKind::Skill => "Install skill",
                                 OnboardKind::Mcp => "Add server",
                             };
-                            if ui
-                                .add_enabled(!o.busy, egui::Button::new(label))
-                                .clicked()
-                            {
+                            if ui.add_enabled(!o.busy, egui::Button::new(label)).clicked() {
                                 start = true;
                             }
                             if ui.button("Close").clicked() {
@@ -2063,14 +2052,6 @@ impl eframe::App for App {
             }
         }
 
-        if let Some(name) = export_req {
-            match config_edit::export_mcp(&name, false, false) {
-                Ok(path) => {
-                    self.status = format!("Exported {name} to {} (disabled)", path.display());
-                }
-                Err(e) => self.status = format!("Export failed: {e:#}"),
-            }
-        }
         if let Some(m) = test_req {
             self.start_test(m);
         }

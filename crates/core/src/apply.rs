@@ -201,12 +201,8 @@ fn runtime_config_from(
     if skills_dir.is_dir() {
         extra_skill_dirs.push(skills_dir.to_string_lossy().to_string());
     }
-    let managed = crate::library::skills_dir();
-    if managed.is_dir() {
-        extra_skill_dirs.push(managed.to_string_lossy().to_string());
-    }
     // Preserve explicit `skills` sources from the global config; they are
-    // combined with the global skills directory and the managed library.
+    // combined with the global skills directory.
     let mut skills = base.get("skills").cloned().unwrap_or_else(|| json!([]));
     add_skill_paths(&mut skills, &extra_skill_dirs);
 

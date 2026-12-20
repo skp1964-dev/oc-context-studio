@@ -44,7 +44,7 @@ values:
 
 - profile names (`ocstudio-cli apply <TAB>`, `ocstudio-cli profile set <TAB>`)
 - skill IDs (`--add-skill`, `--rm-skill`)
-- MCP server names (`--add-mcp`, `--rm-mcp`, `--hard-off`, `mcp export/remove`)
+- MCP server names (`--add-mcp`, `--rm-mcp`, `--hard-off`, `mcp enable/disable/export/remove`)
 - recent and detected models (`--model`, `test-model`)
 - subcommands, flags, presets and shell names
 
@@ -208,7 +208,7 @@ ocstudio --profile work --tab mcp
 
 - **Top bar** — profile picker, New/Clone/Delete, Refresh, Save, Apply, Revert,
   Launch…, Dir…; name, model and context window (32k/128k/200k/1M presets). Every
-  control has a tooltip. **Dir…** sets the profile-first launch directory; the
+  control has a tooltip. **Dir…** sets the profile launch directory; the
   Launch… dialog uses the selected project or session directory.
 - **Left panel** — profiles with skill/server counts; inventory summary.
 - **Skills tab** — checkbox per skill, exact cost, source root, `denied globally`
@@ -373,12 +373,26 @@ ocstudio-cli profile set books \
 
 ## 6. Onboarding skills and MCP servers
 
-OC Context Studio can install skills and register MCP servers for you. Everything
-goes into a managed library under `~/.config/ocstudio/library/`; **the global
-OpenCode config is never edited**. Managed items are available to profiles
-launched by OC Context Studio (`ocstudio-cli launch` / the GUI's Launch), where they are
-selected like any other skill or server. Default OpenCode sessions and soft
-agents do not see them.
+OC Context Studio installs directly into native OpenCode locations:
+
+- **Skills** go into the active native skills root (`~/.config/opencode/skills/<id>`,
+  or `$OPENCODE_CONFIG_DIR/skills` when that override is set).
+- **MCP servers** go into `mcp.servers.<name>` in the active native config
+  (`~/.config/opencode/opencode.jsonc` or `opencode.json`), **disabled by
+  default**.
+
+A provenance catalog at `~/.config/ocstudio/library/catalog.json` records which
+entries OC Context Studio installed (source and time, mode 0600). Only those
+catalog entries are removed by the studio commands. Inventory and profiles read
+the native roots/config, so installed items behave like any other native skill
+or MCP server.
+
+Native profile agents still gate unselected skills and tools with permissions,
+but an MCP server must also be enabled globally to connect in normal sessions
+(`ocstudio-cli mcp enable NAME`). Strict runtime profiles can enable selected
+servers for that process. The old `library/skills` and `library/mcp.json` are
+legacy migration inputs and are not loaded automatically; see **Migrating the
+legacy library** below.
 
 ### Skills
 
@@ -408,18 +422,21 @@ ocstudio-cli skill list
 ocstudio-cli skill remove review
 ```
 
-To create a new skill and install its starter `SKILL.md` in the managed library:
+To create a new skill and install its starter `SKILL.md` in the native skills root:
 
 ```sh
 ocstudio-cli skill new review --description "Use when reviewing code changes"
 ```
 
-`skill new` writes `~/.config/ocstudio/library/skills/review/SKILL.md`; `skill
+`skill new` writes `~/.config/opencode/skills/review/SKILL.md`; `skill
 create` aliases `skill new` and `skill install` aliases `skill add`. The starter
 has the required `name` and `description` frontmatter plus sections to fill in.
 It is not selected in a profile automatically, so add it with `profile set
 <profile> --add-skill review` and re-apply the profile. The GUI's **Add skill…**
 dialog installs existing skills; new scaffolds are created from the CLI.
+
+`skill remove` removes the native directory and the catalog entry only for a
+skill OC Context Studio installed. Untracked native skills are left alone.
 
 The new skill is selected automatically in the current profile when installed
 through the GUI (the GUI marks it unsaved; Save applies it).
@@ -434,10 +451,13 @@ The MCP tab has an **Add MCP…** button:
 - **Local (stdio)** — a command (space-separated arguments), optional environment
   variables and a working directory.
 
-Use `{env:NAME}` placeholders for tokens instead of pasting secrets. The library
-file is written with mode `0600`. Adding a server never executes it; it only
-writes configuration. Managed servers appear in the inventory with a green
-`[managed]` tag and can be measured like any other server.
+Use `{env:NAME}` placeholders for tokens instead of pasting secrets. Adding a
+server never executes it; it only writes configuration. The config write
+preserves comments, validates with `json5` and backs up the original. New
+servers are written **disabled** so they add no context cost or connection until
+you enable them. In the inventory, servers disabled in the native config show a
+`[disabled]` tag. The profile checkbox controls permission rules, not global
+enablement.
 
 CLI:
 
@@ -446,29 +466,56 @@ ocstudio-cli mcp add-remote context7 --url https://mcp.context7.com/mcp
 ocstudio-cli mcp add-remote private --url https://mcp.example.com/mcp \
   --header 'Authorization=Bearer {env:MCP_TOKEN}'
 ocstudio-cli mcp add-local my-server --env API_KEY={env:API_KEY} -- npx -y @scope/server
+ocstudio-cli mcp add-local my-server --enable -- npx -y @scope/server   # write enabled
 ocstudio-cli mcp list
+ocstudio-cli mcp enable my-server
+ocstudio-cli mcp disable my-server
 ocstudio-cli mcp remove my-server
 ```
 
 For local commands, arguments are split on spaces; quoting is not interpreted.
 
-### Exporting a managed server to the global config
+`mcp list` shows the source, native enabled/disabled state and target of servers
+installed by OC Context Studio. `mcp remove` removes the server from the native
+config and the catalog; untracked native servers are preserved.
 
-Managed servers are profile-only by default. To make one known to plain
-OpenCode as well:
+### Migrating the legacy library
+
+Entries left in `~/.config/ocstudio/library/skills/` and
+`~/.config/ocstudio/library/mcp.json` by older versions are no longer merged
+into profiles. Project them explicitly:
 
 ```sh
-ocstudio-cli mcp export my-server              # adds it disabled (no context cost)
-ocstudio-cli mcp export my-server --enable     # adds it enabled
-ocstudio-cli mcp export my-server --force      # replace an existing entry
+ocstudio-cli library project
+ocstudio-cli library project --force
+ocstudio-cli library project --json
 ```
 
-The editor writes only `mcp.servers.<name>` in `opencode.jsonc`, preserves
-comments, validates the result with a JSONC parser and backs the original up to
-`~/.config/opencode/backups/export-<timestamp>/`. Exporting disabled is the safe
-default: the server is listed but does not connect or add instructions until you
-enable it or select it in a profile. In the GUI, managed servers have a small
-`export` button in the MCP tab.
+The command backs up the legacy library under
+`~/.config/ocstudio/library/backups/legacy-<timestamp>/`, copies skills into the
+native skills root, projects servers into the native config **disabled**, and
+records provenance. Existing native destinations are skipped unless `--force`;
+with `--force` they are backed up before being replaced. The deprecated
+`ocstudio` self MCP is skipped and not projected. `doctor` warns while legacy
+entries remain, and `skill list`/`mcp list` print a migration hint. Enable any
+projected server with `ocstudio-cli mcp enable NAME`.
+
+### Compatibility: `mcp export`
+
+Native onboarding no longer needs an export step. `mcp export` remains for
+legacy `library/mcp.json` entries and to flip the native `disabled` flag for a
+tracked server:
+
+```sh
+ocstudio-cli mcp export my-server              # legacy -> native, disabled
+ocstudio-cli mcp export my-server --enable     # legacy -> native, enabled
+ocstudio-cli mcp export my-server --force      # overwrite an existing native entry
+```
+
+For a tracked native server, `mcp enable` / `mcp disable` are preferred. Config
+edits write only `mcp.servers.<name>`, preserve comments, validate with a JSONC
+parser, and back up the original under the active config dir's
+`backups/mcp-<timestamp>/` (or `mcp-remove-<timestamp>/`).
 
 ### Use ocstudio from agents (plugin package, MCP compatibility)
 
@@ -483,6 +530,7 @@ profile presets no longer select it. To add it explicitly to a legacy profile:
 
 ```sh
 ocstudio-cli mcp add-local ocstudio -- ocstudio-cli mcp serve --allow-mutations
+ocstudio-cli mcp enable ocstudio
 ocstudio-cli profile set <profile> --add-mcp ocstudio
 ocstudio-cli apply <profile>
 ```
@@ -493,11 +541,9 @@ project/session browsing and plugin management stay in the CLI. The full tool
 catalog and the HTTP/REST analysis are in
 [AGENT_API.md](AGENT_API.md).
 
-To make the server visible to plain OpenCode sessions too:
-
-```sh
-ocstudio-cli mcp export ocstudio --enable
-```
+The add command writes the native config disabled by default; `mcp enable` lets
+normal OpenCode sessions connect to it. Prefer the plugin package; this server
+is compatibility-only.
 
 ## 7. CLI reference
 
@@ -511,12 +557,15 @@ ocstudio-cli skill add SOURCE [--id ID] [--force]
 ocstudio-cli skill new ID --description TEXT [--force]
 ocstudio-cli skill list
 ocstudio-cli skill remove ID
-ocstudio-cli mcp add-remote NAME --url URL [--header K=V]... [--force]
-ocstudio-cli mcp add-local NAME [--env K=V]... [--cwd DIR] [--force] -- CMD [ARGS...]
+ocstudio-cli mcp add-remote NAME --url URL [--header K=V]... [--force] [--enable]
+ocstudio-cli mcp add-local NAME [--env K=V]... [--cwd DIR] [--force] [--enable] -- CMD [ARGS...]
 ocstudio-cli mcp serve [--allow-mutations] [--read-only]
-ocstudio-cli mcp export NAME [--enable] [--force]
+ocstudio-cli mcp enable NAME
+ocstudio-cli mcp disable NAME
+ocstudio-cli mcp export NAME [--enable] [--force]   # deprecated compatibility
 ocstudio-cli mcp list
 ocstudio-cli mcp remove NAME
+ocstudio-cli library project [--force] [--json]
 ocstudio-cli test-model <provider/model>
 ocstudio-cli measure [--all] [--server NAME]... [--timeout SECS] [--json] [--cwd DIR]
 ocstudio-cli budget PROFILE [--json] [--cwd DIR]
@@ -637,13 +686,17 @@ the legacy isolated runtime + `--standalone` escape hatch.
 | `~/.config/ocstudio/measurements.json` | cached MCP instruction costs |
 | `~/.config/ocstudio/models.json` | detected model list (cache) |
 | `~/.config/ocstudio/recent_models.json` | recently used models (first three are shown) |
-| `~/.config/ocstudio/library/skills/` | managed skills installed by onboarding |
-| `~/.config/ocstudio/library/mcp.json` | managed MCP servers (mode 0600) |
+| `~/.config/ocstudio/library/catalog.json` | provenance catalog of native installs (mode 0600) |
+| `~/.config/ocstudio/library/skills/` | legacy pre-P1 skills awaiting `library project` (not loaded) |
+| `~/.config/ocstudio/library/mcp.json` | legacy pre-P1 MCP servers awaiting `library project` (not loaded) |
+| `~/.config/ocstudio/library/backups/` | backups made by `library project` |
+| `~/.config/opencode/skills/<id>/` | skills installed by onboarding (native root) |
+| `~/.config/opencode/opencode.jsonc` | native MCP config, edited only by explicit onboarding/enable/disable/remove/export/project |
 | `~/.config/ocstudio/runtime/<name>/` | generated isolated config for launches |
 | `~/.config/opencode/agents/ocstudio-*.md` | generated soft agents |
 | `~/.local/share/applications/ocstudio.desktop` | menu entry |
 | `~/.config/autostart/ocstudio.desktop` | login autostart |
-| `~/.config/opencode/backups/<timestamp>/` | pre-cleanup backups |
+| `~/.config/opencode/backups/<label>-<timestamp>/` | pre-edit backups (config edits, plugin registration) |
 
 Everything generated is named `ocstudio-*` or lives under
 `~/.config/ocstudio/runtime`. `ocstudio-cli revert <name>` removes the agent and runtime
