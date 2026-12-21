@@ -711,6 +711,12 @@ ocstudio-cli provider test claude-local --model claude-local
 ocstudio-cli provider add manual --url http://127.0.0.1:9000/v1 \
   --kind anthropic --no-probe --model claude-local
 
+# validate a declared provider's model list against the live endpoint
+ocstudio-cli provider sanitize basalt           # dry run: report only
+ocstudio-cli provider sanitize basalt --test    # also send one tiny request per model
+ocstudio-cli provider sanitize basalt --apply   # rewrite the entry, keeping working models
+ocstudio-cli provider sanitize basalt --check   # non-zero exit when anything is stale (timers)
+
 ocstudio-cli provider list
 ocstudio-cli provider remove basalt
 
@@ -1026,6 +1032,7 @@ ocstudio-cli provider add ID --url URL [--name NAME] [--kind openai|anthropic]
                             [--api-key-env VAR] [--api-key-stdin] [--model ID]...
                             [--no-probe] [--test] [--force] [--json]
 ocstudio-cli provider test ID [--model ID] [--api-key-env VAR] [--api-key-stdin] [--json]
+ocstudio-cli provider sanitize ID [--api-key-env VAR] [--api-key-stdin] [--test] [--apply] [--check] [--json]
 ocstudio-cli provider list [--json]
 ocstudio-cli provider discover [--json]
 ocstudio-cli provider remove ID [--json]

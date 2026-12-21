@@ -1416,6 +1416,176 @@ pub fn test_configured(
     )
 }
 
+/// One declared model that the endpoint lists but did not answer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelCheck {
+    pub model: String,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Outcome of `provider sanitize`: which declared models the endpoint still
+/// serves, which ones it dropped, and whether the entry was rewritten.
+#[derive(Debug, Clone, Serialize)]
+pub struct SanitizeReport {
+    pub id: String,
+    pub kind: ApiKind,
+    pub base_url: String,
+    pub models_url: String,
+    pub declared: Vec<String>,
+    pub live: Vec<String>,
+    /// Declared ids that the endpoint no longer lists.
+    pub missing: Vec<String>,
+    /// Declared ids that are listed but failed a tiny request (`--test`).
+    pub failing: Vec<ModelCheck>,
+    /// Models kept in the (possibly rewritten) provider entry.
+    pub kept: Vec<String>,
+    pub applied: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<std::path::PathBuf>,
+}
+
+/// Options for validating one configured provider's model list.
+#[derive(Debug, Clone)]
+pub struct SanitizeOptions<'a> {
+    pub id: &'a str,
+    pub api_key_env: Option<&'a str>,
+    pub api_key: Option<&'a str>,
+    pub test: bool,
+    pub apply: bool,
+}
+
+/// Split declared models into missing (absent from the live list), failing
+/// (listed but failed a request) and kept. Pure so it can be tested offline.
+fn classify_models(
+    declared: &[String],
+    live: &[String],
+    failed: &[ModelCheck],
+) -> (Vec<String>, Vec<ModelCheck>, Vec<String>) {
+    let mut missing = Vec::new();
+    let mut failing = Vec::new();
+    let mut kept = Vec::new();
+    for model in declared {
+        if !live.iter().any(|id| id == model) {
+            missing.push(model.clone());
+        } else if let Some(check) = failed.iter().find(|check| &check.model == model) {
+            failing.push(check.clone());
+        } else {
+            kept.push(model.clone());
+        }
+    }
+    (missing, failing, kept)
+}
+
+/// Validate a configured provider's declared model list against the live
+/// endpoint. With `test`, each listed model also gets a tiny request; with
+/// `apply`, the provider entry is rewritten (through the validated editor) to
+/// keep only the models that passed.
+pub fn sanitize_provider(options: &SanitizeOptions<'_>) -> Result<SanitizeReport> {
+    if !valid_name(options.id) {
+        bail!("invalid provider id");
+    }
+    let Some((_, document)) = config_edit::read_native_config()? else {
+        bail!(
+            "no native config at {}",
+            config_edit::native_config_path().display()
+        );
+    };
+    let details = provider_details(&document, options.id).with_context(|| {
+        format!(
+            "provider '{}' is not configured or has no base URL",
+            options.id
+        )
+    })?;
+    let env = options
+        .api_key_env
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or_else(|| details.api_key_env.clone());
+    let probe = probe_endpoint_with(
+        &details.base_url,
+        details.kind,
+        env.as_deref(),
+        options.api_key,
+    )?;
+    let live: Vec<String> = probe.models.iter().map(|model| model.id.clone()).collect();
+
+    let mut failed = Vec::new();
+    if options.test {
+        for model in &details.models {
+            if !live.iter().any(|id| id == model) {
+                continue;
+            }
+            let check = match test_endpoint(
+                details.kind,
+                &probe.base_url,
+                model,
+                env.as_deref(),
+                options.api_key,
+            ) {
+                Ok(result) if result.ok => continue,
+                Ok(result) => ModelCheck {
+                    model: model.clone(),
+                    ok: false,
+                    error: Some(result.error),
+                },
+                Err(error) => ModelCheck {
+                    model: model.clone(),
+                    ok: false,
+                    error: Some(format!("{error:#}")),
+                },
+            };
+            failed.push(check);
+        }
+    }
+
+    let (missing, failing, kept) = classify_models(&details.models, &live, &failed);
+    let mut applied = false;
+    let mut path = None;
+    if options.apply && kept.len() != details.models.len() {
+        let entry = document
+            .pointer(&format!("/providers/{}", options.id))
+            .or_else(|| document.pointer(&format!("/provider/{}", options.id)))
+            .cloned()
+            .with_context(|| format!("provider '{}' disappeared from the config", options.id))?;
+        let mut updated = entry;
+        let original = updated
+            .get("models")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let mut models = Map::new();
+        for model in &kept {
+            let value = original
+                .get(model)
+                .cloned()
+                .unwrap_or_else(|| Value::Object(Map::new()));
+            models.insert(model.clone(), value);
+        }
+        updated["models"] = Value::Object(models);
+        path = Some(config_edit::upsert_native_provider(
+            options.id, &updated, true,
+        )?);
+        applied = true;
+    }
+
+    Ok(SanitizeReport {
+        id: options.id.to_string(),
+        kind: details.kind,
+        base_url: probe.base_url,
+        models_url: probe.models_url,
+        declared: details.models,
+        live,
+        missing,
+        failing,
+        kept,
+        applied,
+        path,
+    })
+}
+
 /// Remove a provider from the active native config.
 pub fn remove_provider(id: &str) -> Result<bool> {
     config_edit::remove_native_provider(id)
@@ -1952,5 +2122,27 @@ mod tests {
         assert!(request.starts_with("POST /v1/chat/completions HTTP/1.1"));
         assert!(lower.contains("authorization: bearer sk-test-token"));
         assert!(request.contains("\"model\":\"qwen4\""));
+    }
+
+    #[test]
+    fn classify_models_splits_missing_failing_and_kept() {
+        let declared: Vec<String> = ["a", "b", "c", "d"]
+            .iter()
+            .map(|value| value.to_string())
+            .collect();
+        let live: Vec<String> = ["a", "b", "c"]
+            .iter()
+            .map(|value| value.to_string())
+            .collect();
+        let failed = vec![ModelCheck {
+            model: "c".to_string(),
+            ok: false,
+            error: Some("HTTP 404".to_string()),
+        }];
+        let (missing, failing, kept) = classify_models(&declared, &live, &failed);
+        assert_eq!(missing, ["d"]);
+        assert_eq!(failing.len(), 1);
+        assert_eq!(failing[0].model, "c");
+        assert_eq!(kept, ["a", "b"]);
     }
 }

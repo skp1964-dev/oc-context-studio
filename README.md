@@ -37,8 +37,10 @@ ocstudio-plugin     one OpenCode plugin package: server + RPC + Desktop GUI
   removes providers. `provider probe` inspects an OpenAI- or
   Anthropic-compatible endpoint's model list, `provider add` writes a V2
   `providers.<id>` entry (package, base URL, explicit models), `provider test`
-  sends one tiny completion/message request, and `provider list/discover/remove`
-  inspect, find or remove entries. Credentials are stored only as `{env:VAR}`
+  sends one tiny completion/message request, `provider sanitize` re-probes a
+  declared provider and prunes model ids it no longer serves (`--test` also
+  drops ids that fail a tiny request, `--check` exits non-zero for timers), and
+  `provider list/discover/remove` inspect, find or remove entries. Credentials are stored only as `{env:VAR}`
   references; one-time tokens for probing or testing are read on stdin and
   never persisted. Declared models also appear in the model picker, `models`
   and `profile set --window auto` context lookup.

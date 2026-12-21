@@ -567,6 +567,28 @@ enum ProviderCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Validate a configured provider's model list and prune stale ids.
+    Sanitize {
+        #[arg(add = ArgValueCompleter::new(complete_providers))]
+        id: String,
+        /// Override the environment variable holding the API token for this run.
+        #[arg(long, value_name = "VAR")]
+        api_key_env: Option<String>,
+        /// Read a one-time API token from stdin (never stored).
+        #[arg(long)]
+        api_key_stdin: bool,
+        /// Send one tiny request per declared model to catch listed-but-unserved ids.
+        #[arg(long)]
+        test: bool,
+        /// Rewrite the provider entry, keeping only models that passed.
+        #[arg(long)]
+        apply: bool,
+        /// Exit non-zero when anything would be pruned (for cron/systemd timers).
+        #[arg(long)]
+        check: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// List providers in the active native config.
     List {
         #[arg(long)]
@@ -756,6 +778,42 @@ fn print_test(test: &providers::EndpointTest) {
             test.status,
             test.error.trim()
         );
+    }
+}
+
+fn print_sanitize(report: &providers::SanitizeReport) {
+    println!("provider:    {}", report.id);
+    println!("kind:        {}", report.kind.label());
+    println!("base URL:    {}", report.base_url);
+    println!("models URL:  {}", report.models_url);
+    println!(
+        "declared:    {}  live: {}  kept: {}",
+        report.declared.len(),
+        report.live.len(),
+        report.kept.len()
+    );
+    if !report.missing.is_empty() {
+        println!("missing ({}):", report.missing.len());
+        for model in &report.missing {
+            println!("  {model}");
+        }
+    }
+    if !report.failing.is_empty() {
+        println!("failing ({}):", report.failing.len());
+        for check in &report.failing {
+            println!(
+                "  {:<40} {}",
+                check.model,
+                check.error.as_deref().unwrap_or("request failed")
+            );
+        }
+    }
+    if report.missing.is_empty() && report.failing.is_empty() {
+        println!("all declared models are served");
+    } else if let Some(path) = &report.path {
+        println!("pruned provider {} in {}", report.id, path.display());
+    } else {
+        println!("dry run; pass --apply to prune");
     }
 }
 
@@ -1364,6 +1422,43 @@ fn run() -> Result<()> {
                     "connection test failed for {id}: {}",
                     result.error
                 );
+            }
+            ProviderCmd::Sanitize {
+                id,
+                api_key_env,
+                api_key_stdin,
+                test,
+                apply,
+                check,
+                json,
+            } => {
+                let token = if api_key_stdin {
+                    Some(read_stdin_token()?)
+                } else {
+                    None
+                };
+                let report = providers::sanitize_provider(&providers::SanitizeOptions {
+                    id: &id,
+                    api_key_env: api_key_env.as_deref(),
+                    api_key: token.as_deref(),
+                    test,
+                    apply,
+                })?;
+                if apply {
+                    let _ = ops::detect_models_cached();
+                }
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                } else {
+                    print_sanitize(&report);
+                }
+                if check && !(report.missing.is_empty() && report.failing.is_empty()) {
+                    anyhow::bail!(
+                        "provider {id} has {} missing and {} failing model(s)",
+                        report.missing.len(),
+                        report.failing.len()
+                    );
+                }
             }
             ProviderCmd::List { json } => {
                 let providers = providers::list_providers()?;

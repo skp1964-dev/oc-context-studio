@@ -366,7 +366,13 @@ docs/                          DESIGN.md, PLAN.md, PLUGINS.md, AGENT_API.md,
     without an env reference. Anthropic probes/tests send `x-api-key` and
     `anthropic-version: 2023-06-01`; OpenAI sends bearer auth. `provider test`
     sends a tiny completion (`/chat/completions` or `/messages`, `max_tokens:
-    16`) and exits non-zero on failure or HTTP error. `providers::LOCAL_PRESETS`
+    16`) and exits non-zero on failure or HTTP error. `provider sanitize`
+    re-probes a declared provider: declared models absent from the live list
+    are `missing`, and with `--test` each listed model gets the same tiny
+    request so listed-but-unserved ids become `failing`; `--apply` rewrites
+    only that provider's `models` map through `config_edit` (backed up,
+    verified), and `--check` exits non-zero when anything would be pruned so a
+    cron job or systemd timer can run it unattended. `providers::LOCAL_PRESETS`
     (Basalt :8080, Ollama :11434, LM Studio :1234, vLLM :8000) drives
     `provider discover` and the GUI's read-only **Scan localhost**; discovery
     never writes config. The GUI **Providers** tab is global (no profile
