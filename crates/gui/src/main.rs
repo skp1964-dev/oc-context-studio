@@ -129,12 +129,15 @@ struct ProviderState {
     discovered: Vec<ProbeResult>,
     /// Whether the add/edit form is expanded.
     show_form: bool,
+    /// Last model-list validation report shown in the Providers tab.
+    sanitize: Option<providers::SanitizeReport>,
 }
 
 enum ProviderMsg {
     Probed(Result<ProbeResult, String>),
     Added(Box<Result<providers::OnboardResult, String>>),
     Tested(Result<providers::EndpointTest, String>),
+    Sanitized(Box<Result<providers::SanitizeReport, String>>),
     Scanned(Vec<ProbeResult>),
 }
 
@@ -838,6 +841,48 @@ impl App {
         });
     }
 
+    fn start_provider_sanitize(&mut self, id: String, apply: bool) {
+        let Some(p) = &self.provider else {
+            return;
+        };
+        if p.busy {
+            return;
+        }
+        let env = p.api_key_env.trim().to_string();
+        let env = (!env.is_empty()).then_some(env);
+        let token = p.api_token.trim().to_string();
+        let token = (!token.is_empty()).then_some(token);
+        let test = p.test_after;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.provider_rx = Some(rx);
+        if let Some(p) = &mut self.provider {
+            p.busy = true;
+            p.error = false;
+            p.result = None;
+            p.remove_confirm = None;
+            p.sanitize = None;
+        }
+        self.status = format!(
+            "{} provider {id}…",
+            if apply {
+                "Pruning stale models of"
+            } else {
+                "Validating model list of"
+            }
+        );
+        std::thread::spawn(move || {
+            let r = providers::sanitize_provider(&providers::SanitizeOptions {
+                id: &id,
+                api_key_env: env.as_deref(),
+                api_key: token.as_deref(),
+                test,
+                apply,
+            })
+            .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(ProviderMsg::Sanitized(Box::new(r)));
+        });
+    }
+
     fn remove_provider_now(&mut self, id: &str) {
         match providers::remove_provider(id) {
             Ok(removed) => {
@@ -1027,6 +1072,56 @@ impl App {
                 }
                 self.status = "Provider test failed".to_string();
             }
+            Ok(ProviderMsg::Sanitized(result)) => match *result {
+                Ok(report) => {
+                    let stale = report.missing.len() + report.failing.len();
+                    let message = if report.applied {
+                        format!(
+                            "Sanitized {}: kept {}/{} model(s), pruned {stale}",
+                            report.id,
+                            report.kept.len(),
+                            report.declared.len()
+                        )
+                    } else if stale == 0 {
+                        format!(
+                            "Sanitized {}: all {} declared model(s) are served",
+                            report.id,
+                            report.declared.len()
+                        )
+                    } else {
+                        format!(
+                            "Sanitized {}: {} missing, {} failing of {} declared (dry run)",
+                            report.id,
+                            report.missing.len(),
+                            report.failing.len(),
+                            report.declared.len()
+                        )
+                    };
+                    let applied = report.applied;
+                    if let Some(p) = &mut self.provider {
+                        p.busy = false;
+                        p.error = false;
+                        if applied {
+                            p.configured = providers::list_providers().unwrap_or_default();
+                        }
+                        p.result = Some(message.clone());
+                        p.sanitize = Some(report);
+                    }
+                    if applied {
+                        self.inv = inventory::scan(&self.cwd);
+                        self.refresh_models();
+                    }
+                    self.status = message;
+                }
+                Err(e) => {
+                    if let Some(p) = &mut self.provider {
+                        p.busy = false;
+                        p.error = true;
+                        p.result = Some(e);
+                    }
+                    self.status = "Provider sanitize failed".to_string();
+                }
+            },
             Ok(ProviderMsg::Scanned(found)) => {
                 let count = found.len();
                 let detail = if count == 0 {
@@ -1102,6 +1197,8 @@ impl App {
         let mut scan_clicked = false;
         let mut refresh_clicked = false;
         let mut test_provider: Option<String> = None;
+        let mut sanitize_provider: Option<String> = None;
+        let mut prune_provider: Option<String> = None;
         let mut toggle_provider: Option<(String, bool)> = None;
         let mut remove_provider: Option<String> = None;
         let mut edit_provider: Option<providers::ProviderSummary> = None;
@@ -1257,6 +1354,16 @@ impl App {
                                 test_provider = Some(provider.id.clone());
                             }
                             if ui
+                                .add_enabled(!p.busy, egui::Button::new("Sanitize"))
+                                .on_hover_text(
+                                    "Probe the live model list and report declared models \
+                                     the endpoint no longer serves; prune them after review.",
+                                )
+                                .clicked()
+                            {
+                                sanitize_provider = Some(provider.id.clone());
+                            }
+                            if ui
                                 .add_enabled(!p.busy, egui::Button::new("Edit"))
                                 .on_hover_text(
                                     "Load this provider into the form; probe, choose models and \
@@ -1287,6 +1394,46 @@ impl App {
                                 p.remove_confirm = Some(provider.id.clone());
                             }
                         });
+                        if let Some(report) = p
+                            .sanitize
+                            .as_ref()
+                            .filter(|report| report.id == provider.id)
+                        {
+                            let stale = report.missing.len() + report.failing.len();
+                            ui.horizontal_wrapped(|ui| {
+                                if stale == 0 {
+                                    ui.small(
+                                        RichText::new("model list OK")
+                                            .color(Color32::from_rgb(90, 180, 110)),
+                                    );
+                                } else {
+                                    ui.small(
+                                        RichText::new(format!("{stale} stale model(s)"))
+                                            .color(Color32::from_rgb(210, 150, 70)),
+                                    );
+                                    for model in &report.missing {
+                                        ui.small(format!("missing: {model}"));
+                                    }
+                                    for check in &report.failing {
+                                        ui.small(format!("failing: {}", check.model));
+                                    }
+                                    if !report.applied
+                                        && ui
+                                            .add_enabled(
+                                                !p.busy,
+                                                egui::Button::new(format!("Prune {stale}")),
+                                            )
+                                            .on_hover_text(
+                                                "Rewrite this provider\'s model list, keeping \
+                                                 only served models (backed up first).",
+                                            )
+                                            .clicked()
+                                    {
+                                        prune_provider = Some(provider.id.clone());
+                                    }
+                                }
+                            });
+                        }
                     });
                 }
             }
@@ -1662,6 +1809,12 @@ impl App {
         }
         if let Some(id) = test_provider {
             self.start_provider_test(id);
+        }
+        if let Some(id) = sanitize_provider {
+            self.start_provider_sanitize(id, false);
+        }
+        if let Some(id) = prune_provider {
+            self.start_provider_sanitize(id, true);
         }
         if let Some(id) = remove_provider {
             self.remove_provider_now(&id);

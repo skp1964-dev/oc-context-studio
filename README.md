@@ -33,8 +33,8 @@ ocstudio-plugin     one OpenCode plugin package: server + RPC + Desktop GUI
 - **Test a model** with one click: a tiny prompt through a deny-all probe config
   proves the credential and model id work, and reports latency, tokens and cost.
 - **Probe and declare custom providers** — the GUI **Providers** tab lists,
-  scans localhost (Basalt, Ollama, LM Studio, vLLM), probes, tests, edits and
-  removes providers. `provider probe` inspects an OpenAI- or
+  scans localhost (Basalt, Ollama, LM Studio, vLLM), probes, tests, sanitizes,
+  edits and removes providers. `provider probe` inspects an OpenAI- or
   Anthropic-compatible endpoint's model list, `provider add` writes a V2
   `providers.<id>` entry (package, base URL, explicit models), `provider test`
   sends one tiny completion/message request, `provider sanitize` re-probes a

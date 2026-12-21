@@ -376,7 +376,8 @@ docs/                          DESIGN.md, PLAN.md, PLUGINS.md, AGENT_API.md,
     (Basalt :8080, Ollama :11434, LM Studio :1234, vLLM :8000) drives
     `provider discover` and the GUI's read-only **Scan localhost**; discovery
     never writes config. The GUI **Providers** tab is global (no profile
-    required) and supports list, scan, probe, test, add, edit and remove.
+    required) and supports list, scan, probe, test, sanitize (dry run, then a
+    `Prune N` confirmation that rewrites the model list), add, edit and remove.
 
 ## Adding a feature
 
