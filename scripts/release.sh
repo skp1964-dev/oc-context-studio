@@ -22,6 +22,8 @@ DRY=0
 YES=0
 FORCE=0
 MSGS=()
+TIMEOUT=600
+INTERVAL=15
 
 die() { printf 'release: %s\n' "$*" >&2; exit 1; }
 say() { printf '%s\n' "$*"; }
@@ -52,10 +54,14 @@ Release / CI
   dispatch [vX.Y.Z]          run Release workflow for an existing remote tag
   watch [workflow]           follow the latest run (default release.yml)
   status                     recent CI/Release runs and the GitHub release
+  verify [vX.Y.Z]            post-release check: tag pushed, GitHub release + all assets,
+                             npm version visible (polls; --timeout SEC, default 600),
+                             npm latest tag and provenance. Read-only; exit 1 on failure
   ci [ref]                   dispatch the CI workflow
   npm                        dispatch the manual npm publish workflow
 
 Options: --dry-run  -m/--message MSG (repeatable)  --yes  --force  --no-push
+         --timeout SEC  --interval SEC  (verify polling)
 Env: RELEASE_REMOTE (origin)  RELEASE_BRANCH (main)
 EOF
 }
@@ -324,7 +330,7 @@ EOF
   say "committed and tagged v$new"
   if [ -z "${NO_PUSH:-}" ]; then
     YES=1 cmd_push
-    say "pushed; follow the run with: scripts/release.sh watch"
+    say "pushed; follow the run with: scripts/release.sh watch, then check the result with: scripts/release.sh verify"
   else
     say "not pushed. Publish with: scripts/release.sh push"
   fi
@@ -359,6 +365,68 @@ cmd_status() {
     --jq '"\(.tagName) published=\(.publishedAt) assets=\(.assets|length)"' 2>/dev/null || say "not published"
 }
 
+expected_assets() {
+  local v="$1"
+  printf '%s\n' \
+    "oc-context-studio_${v}_amd64.deb" \
+    "oc-context-studio_${v}.dsc" \
+    "oc-context-studio_${v}.tar.xz" \
+    "oc-context-studio-${v}-linux-x86_64.tar.gz" \
+    "oc-context-studio-${v}-source.tar.gz" \
+    "SHA256SUMS.txt"
+}
+
+cmd_verify() {
+  local tag="${1:-v$(current)}" ver pkg fails=0 names missing a got deadline latest prov
+  ver="${tag#v}"
+  valid_version "$ver" || die "not a version tag: $tag"
+  need_gh
+  command -v npm >/dev/null || die "npm not found"
+  pkg="$(sed -n 's/.*"name": *"\([^"]*\)".*/\1/p' plugins/ocstudio/package.json | head -1)"
+  say "verifying $tag ($pkg@$ver)"
+
+  if tag_remote "$tag"; then say "  ok    tag $tag is on $REMOTE"; else say "  FAIL  tag $tag is not on $REMOTE"; fails=$((fails + 1)); fi
+
+  if names="$(gh release view "$tag" --json isDraft,assets --jq 'if .isDraft then "DRAFT" else (.assets[].name) end' 2>/dev/null)"; then
+    if [ "$names" = "DRAFT" ]; then
+      say "  FAIL  GitHub release $tag is still a draft"; fails=$((fails + 1))
+    else
+      missing=""
+      while read -r a; do printf '%s\n' "$names" | grep -qxF "$a" || missing+=" $a"; done < <(expected_assets "$ver")
+      if [ -z "$missing" ]; then
+        say "  ok    GitHub release $tag has all expected assets ($(printf '%s\n' "$names" | wc -l) files)"
+      else
+        say "  FAIL  GitHub release $tag is missing:$missing"; fails=$((fails + 1))
+      fi
+    fi
+  else
+    say "  FAIL  no GitHub release for $tag"; fails=$((fails + 1))
+  fi
+
+  # npm accepts a publish before the version is visible (a few minutes): poll.
+  deadline=$((SECONDS + TIMEOUT))
+  while :; do
+    got="$(npm view "$pkg@$ver" version --prefer-online 2>/dev/null || true)"
+    [ "$got" = "$ver" ] && break
+    if [ "$SECONDS" -ge "$deadline" ]; then break; fi
+    say "  ...   $pkg@$ver not visible on npm yet; retrying in ${INTERVAL}s ($((deadline - SECONDS))s left)"
+    sleep "$INTERVAL"
+  done
+  if [ "$got" = "$ver" ]; then
+    say "  ok    $pkg@$ver is on npm"
+    latest="$(npm view "$pkg" dist-tags.latest --prefer-online 2>/dev/null || true)"
+    if [ "$latest" = "$ver" ]; then say "  ok    npm latest tag = $latest"; else say "  warn  npm latest tag is '${latest:-?}' (expected $ver; fine for an older version)"; fi
+    prov="$(npm view "$pkg@$ver" dist.attestations.provenance.predicateType --prefer-online 2>/dev/null || true)"
+    if [ -n "$prov" ]; then say "  ok    provenance attestation present ($prov)"; else say "  warn  no provenance attestation found (CI publishes with --provenance)"; fi
+  else
+    say "  FAIL  $pkg@$ver not visible on npm after ${TIMEOUT}s. Check the run log for '+ $pkg@$ver';"
+    say "        if absent, re-run with: scripts/release.sh dispatch $tag"
+    fails=$((fails + 1))
+  fi
+
+  if [ "$fails" -eq 0 ]; then say "verify: $tag OK"; else die "verify: $fails check(s) failed for $tag"; fi
+}
+
 cmd_ci() {
   need_gh
   run gh workflow run ci.yml --ref "${1:-$(git branch --show-current)}"
@@ -382,6 +450,8 @@ while [ $# -gt 0 ]; do
     --yes | -y) YES=1 ;;
     --force) FORCE=1 ;;
     --no-push) NO_PUSH=1 ;;
+    --timeout) shift; [[ "${1:-}" =~ ^[0-9]+$ ]] || die "--timeout needs seconds"; TIMEOUT="$1" ;;
+    --interval) shift; [[ "${1:-}" =~ ^[0-9]+$ ]] || die "--interval needs seconds"; INTERVAL="$1" ;;
     -m | --message) shift; [ $# -gt 0 ] || die "-m needs a message"; MSGS+=("$1") ;;
     -h | --help) usage; exit 0 ;;
     *) if [ -z "$CMD" ]; then CMD="$1"; else ARGS+=("$1"); fi ;;
@@ -405,6 +475,7 @@ case "$CMD" in
   dispatch) cmd_dispatch "${ARGS[0]:-}" ;;
   watch) cmd_watch "${ARGS[0]:-}" ;;
   status) cmd_status ;;
+  verify) cmd_verify "${ARGS[0]:-}" ;;
   ci) cmd_ci "${ARGS[0]:-}" ;;
   npm) cmd_npm ;;
   help | -h | --help) usage ;;

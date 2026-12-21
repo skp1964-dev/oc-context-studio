@@ -204,6 +204,12 @@ publish with **E422** ("expected to match ... from provenance"). Keep
 `plugins/ocstudio/package.json`'s `repository` field in sync with the
 GitHub repo (monorepo subpackage via the `directory` key).
 
+Propagation delay: a successful `npm publish` only means the registry accepted
+the package (log line `+ ocstudio-plugin@X.Y.Z`, then "may take a few minutes to
+become available"). Observed 2026-12-21: 0.2.0 accepted 09:01:04Z, visible in
+`npm view` at 09:03:10Z. Run `mise run release-verify` (it polls up to 10 minutes) instead of guessing; do
+not re-publish or bump because of a lagging `npm view`.
+
 Registry hiccups: the first publish of a brand-new package name can fail
 with **E404** even with a perfectly valid token (observed 2026-12-20:
 the same secret authenticated fine on a rerun 27 minutes later). Wait a
@@ -261,6 +267,7 @@ never pushes unless the command says so.
 | Bump + commit + tag + push | `mise run release -- patch -m "msg"` | `make release BUMP=patch MSG="msg"` |
 | Re-run Release for an existing tag | `mise run release-dispatch -- v0.2.0` | `make release-dispatch TAG=v0.2.0` |
 | Follow / inspect runs | `mise run release-watch`, `ci-watch`, `release-status` | `make release-watch`, `ci-watch`, `release-status` |
+| Verify a finished release (tag, GitHub assets, npm visible) | `mise run release-verify [-- vX.Y.Z --timeout 900]` | `make release-verify [TAG=vX.Y.Z] [TIMEOUT=900]` |
 | Run CI / npm publish workflows | `mise run ci-run`, `publish-npm` | `make ci-run`, `publish-npm` |
 
 `revision` is an alias of `patch`: the native Debian package carries no `-N`
@@ -280,6 +287,7 @@ commit and tag so you can inspect it before `release-push`.
 | `push` | the tree is dirty, not on `main`, `main` is behind `origin/main`, the tag is missing or the versions disagree with the tag |
 | `release` | the tree is dirty, not on `main`, versions disagree, or no `-m` message was given |
 | `dispatch` | the tag is not on `origin` (the workflow never creates tags) |
+| `verify` | (read-only) exits 1 when the tag is missing on `origin`, the GitHub release is missing/draft or lacks an expected asset, or the npm version is not visible within `--timeout` (default 600 s); `latest` tag and provenance are warnings |
 | `retag` | `--force` is missing; it only moves the tag locally and prints the `git push --force-with-lease` command |
 
 `bump` writes a `debian/changelog` entry (one `*` bullet per `-m`; the
@@ -301,9 +309,13 @@ first, calling `scripts/release.sh release` directly skips it.
 | Release `release.yml` | push of a `v*` tag, manual with an existing tag | verifies tag = Cargo = changelog = `package.json`, builds binaries, tarball, `.deb`, source package, checksums, creates/updates the GitHub release, publishes the npm package | `mise run release-push` (pushes the tag) or `mise run release-dispatch -- vX.Y.Z` |
 | Publish npm `publish-npm.yml` | manual only | publishes `ocstudio-plugin` from a branch (pre-releases, retries); already-published versions are skipped | `mise run publish-npm` |
 
-`release-watch` follows the latest Release run, `release-status` lists recent
-CI and Release runs and shows whether `vX.Y.Z` is published as a GitHub release
-(with its asset count). All of these need `gh` authenticated (`gh auth login`).
+`release-watch` follows the latest Release run (success = npm *accepted* the
+publish), `release-status` lists recent CI and Release runs and shows whether
+`vX.Y.Z` is published as a GitHub release (with its asset count), and
+`release-verify` is the post-release check: tag on `origin`, GitHub release not a
+draft with all six expected assets (`.deb`, `.dsc`, source `.tar.xz`, portable and
+source tarballs, `SHA256SUMS.txt`), then it polls npm until the version is
+visible and checks the `latest` dist-tag and the provenance attestation. All of these need `gh` authenticated (`gh auth login`).
 
 #### Recovering from a failed release
 

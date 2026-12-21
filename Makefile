@@ -9,7 +9,7 @@ DEB_VERSION = $(shell dpkg-parsechangelog -S Version)
 DEB_ARCH = $(shell dpkg --print-architecture)
 DEB_PACKAGE = ../oc-context-studio_$(DEB_VERSION)_$(DEB_ARCH).deb
 
-.PHONY: version version-check bump bump-major bump-minor bump-patch bump-revision tag tags tag-name untag retag release-push release release-check release-dispatch release-watch release-status ci-run ci-watch publish-npm fmt-check build install uninstall deb-apt-install deb-clean deb-rebuild deb-reinstall deb-uninstall install-desktop install-autostart install-completions uninstall-autostart test clean deb-pkg deb-install
+.PHONY: version version-check bump bump-major bump-minor bump-patch bump-revision tag tags tag-name untag retag release-push release release-check release-dispatch release-watch release-status release-verify ci-run ci-watch publish-npm fmt-check build install uninstall deb-apt-install deb-clean deb-rebuild deb-reinstall deb-uninstall install-desktop install-autostart install-completions uninstall-autostart test clean deb-pkg deb-install
 
 build:
 	cargo build --release
@@ -158,6 +158,10 @@ release-watch:
 
 release-status:
 	@$(RELEASE) status
+
+# Post-release check: tag, GitHub release assets, npm visibility (polls up to TIMEOUT, default 600s).
+release-verify:
+	$(RELEASE) verify $(TAG) $(if $(TIMEOUT),--timeout $(TIMEOUT))
 
 ci-run:
 	$(RELEASE) ci $(REF)

@@ -154,7 +154,7 @@ when running mise/make (the cargo shim breaks); use `PREFIX`, `PLUGIN_DIR`,
 Version / tag / release lifecycle — all through `scripts/release.sh` (mise tasks
 `version`, `version-check`, `bump-{major,minor,patch,revision}`, `tag`, `tags`,
 `tag-name`, `untag`, `retag`, `release`, `release-push`, `release-dispatch`,
-`release-watch`, `release-status`, `ci-run`, `ci-watch`, `publish-npm`; matching
+`release-watch`, `release-status`, `release-verify` (read-only post-release check), `ci-run`, `ci-watch`, `publish-npm`; matching
 `make` targets; `--dry-run`/`DRY=1` previews). Do not bump versions or tag by
 hand: five files must agree (`Cargo.toml`, `Cargo.lock`, `debian/changelog`,
 `plugins/ocstudio/package.json`, `plugins/ocstudio/gui/plugin.toml`) and the

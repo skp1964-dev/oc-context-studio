@@ -317,10 +317,26 @@ mise run version
 5. Verify what was published:
 
    ```sh
+   mise run release-verify         # tag pushed, GitHub release complete, npm version visible (polls up to 10 min)
    mise run release-status         # CI runs, Release runs, "v0.2.0 published=... assets=10"
-   npm view ocstudio-plugin version
+   npm view ocstudio-plugin version    # may lag for a few minutes; release-verify waits for you
    gh release download v0.2.0 -p '*.deb' -D /tmp/rel && dpkg-deb -I /tmp/rel/*.deb | head -3
    ```
+
+**npm lags behind the workflow.** `release-watch` succeeds when `npm publish`
+is *accepted*; npm then says "your package is being processed and may take a
+few minutes to become available". For 0.2.0 the publish was accepted at
+09:01:04Z and the version appeared in the registry at 09:03:10Z (about two
+minutes), so an `npm view` right after the run still printed the previous
+version. Run `mise run release-verify` (`make release-verify`): it checks that the
+tag is on `origin`, that the GitHub release is not a draft and has all six
+expected assets, then polls npm (`--timeout SEC`, default 600; e.g.
+`mise run release-verify -- v0.2.0 --timeout 900`) until the version is
+visible and reports the `latest` dist-tag and the provenance attestation. It is
+read-only and exits non-zero on failure. If it times out, check the run log for
+`+ ocstudio-plugin@X.Y.Z` / `published ... with provenance` (proof of
+acceptance); when that line is missing, re-run the Release for the tag
+(`mise run release-dispatch -- vX.Y.Z`), which skips versions already on npm.
 
 What the Release workflow does for the tag (`.github/workflows/release.yml`):
 verifies `tag == Cargo.toml == debian/changelog == package.json`, builds the
@@ -342,6 +358,7 @@ before building anything, which is why `release` and `push` run `check` first.
 | `version files are already bumped to X but not committed` | a `bump-*` task was run on its own. `release` bumps **again**, so do not use it now: commit the bump as `release: vX`, then `mise run tag` and `mise run release-push`, or undo with the `git checkout -- ...` command the message prints |
 | `release needs a changelog message (-m)` | add `-m "what changed"` (a bare `bump` without `-m` writes the placeholder entry "Release X.Y.Z.") |
 | `X.Y.Z is not newer than ...` / `tag vX already exists` | choose a higher version; never reuse a version |
+| `verify`: `GitHub release vX is still a draft` | the release exists but is unpublished; publish it with `gh release edit vX --draft=false` (or delete it) |
 | `is not on origin; the workflow never creates tags` | `release-dispatch` only re-runs an existing remote tag; push it first |
 
 **When a release fails**

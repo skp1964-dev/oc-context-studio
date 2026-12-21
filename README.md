@@ -154,6 +154,7 @@ mise run release -- minor -m "Add Y" --no-push   # stop after the local commit a
 mise run release-push                    # push branch + tag later
 mise run release-watch                   # follow the Release workflow
 mise run release-status                  # CI / Release runs and the GitHub release
+mise run release-verify                  # tag, GitHub assets, npm visible (polls up to 10 min)
 mise run release-dispatch -- v0.2.0      # re-run Release for an existing pushed tag
 mise run tags                            # tags with local/pushed state
 ```

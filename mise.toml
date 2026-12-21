@@ -236,6 +236,11 @@ description = "Follow the latest Release workflow run"
 run = "scripts/release.sh status"
 description = "Recent CI and Release runs plus the GitHub release for the current version"
 
+[tasks.release-verify]
+run = "scripts/release.sh verify"
+description = "Post-release check: tag, GitHub release assets, npm version visible (polls; --timeout SEC), latest tag, provenance"
+raw_args = true
+
 [tasks.ci-run]
 run = "scripts/release.sh ci"
 description = "Dispatch the CI workflow on the current branch"
