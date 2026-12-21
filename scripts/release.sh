@@ -263,10 +263,49 @@ cmd_push() {
   run git push "$REMOTE" "refs/tags/$tag"
 }
 
+# True when the only uncommitted tracked changes are the version files, i.e.
+# `bump` was run but not committed.
+only_version_files_dirty() {
+  local f
+  clean_tree && return 1
+  while read -r f; do
+    case "$f" in
+      Cargo.toml | Cargo.lock | debian/changelog | plugins/ocstudio/package.json | plugins/ocstudio/gui/plugin.toml) ;;
+      *) return 1 ;;
+    esac
+  done < <(git status --porcelain --untracked-files=no | cut -c4-)
+  return 0
+}
+
+bumped_hint() {
+  if only_version_files_dirty; then
+    cat >&2 <<EOF
+release: the version files are already bumped to $(current) but not committed
+         (latest tag: $(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || echo none)).
+         'release' bumps AGAIN, so it would not release $(current).
+         To release the bumped version:  review 'git diff', commit it as "release: v$(current)",
+                                         then run 'tag' and 'push'.
+         To undo the bump:               git checkout -- Cargo.toml Cargo.lock debian/changelog \\
+                                           plugins/ocstudio/package.json plugins/ocstudio/gui/plugin.toml
+EOF
+    return 0
+  fi
+  return 1
+}
+
 cmd_release() {
   local spec="${1:-}" new cur
-  [ -n "$spec" ] || die "release needs a kind or X.Y.Z"
-  [ "${#MSGS[@]}" -gt 0 ] || die "release needs a changelog message (-m)"
+  if [ -z "$spec" ]; then
+    cat >&2 <<EOF
+release: missing version kind.
+usage:   release <major|minor|patch|revision|X.Y.Z> -m "changelog message" [--no-push] [--dry-run] [--yes]
+current: $(current)  (next patch $(next_version "$(current)" patch), minor $(next_version "$(current)" minor), major $(next_version "$(current)" major))
+EOF
+    bumped_hint || true
+    exit 1
+  fi
+  [ "${#MSGS[@]}" -gt 0 ] || die "release needs a changelog message (-m \"what changed\")"
+  if ! clean_tree; then bumped_hint || true; fi
   need_clean
   on_branch
   cmd_check >/dev/null

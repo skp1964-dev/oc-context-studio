@@ -338,7 +338,9 @@ before building anything, which is why `release` and `push` run `check` first.
 | `not on main` | switch branches, or `RELEASE_BRANCH=<name>` for a deliberate release branch |
 | `main is N commit(s) behind origin/main` | `git pull --ff-only`, re-run the gate |
 | `version files disagree` | `mise run version` shows each file; `bump` rewrites them all |
-| `release needs a changelog message (-m)` | add `-m "what changed"` |
+| `release: missing version kind` | `release` needs `<major\|minor\|patch\|revision\|X.Y.Z>` and `-m "..."`; the message lists the current and next versions |
+| `version files are already bumped to X but not committed` | a `bump-*` task was run on its own. `release` bumps **again**, so do not use it now: commit the bump as `release: vX`, then `mise run tag` and `mise run release-push`, or undo with the `git checkout -- ...` command the message prints |
+| `release needs a changelog message (-m)` | add `-m "what changed"` (a bare `bump` without `-m` writes the placeholder entry "Release X.Y.Z.") |
 | `X.Y.Z is not newer than ...` / `tag vX already exists` | choose a higher version; never reuse a version |
 | `is not on origin; the workflow never creates tags` | `release-dispatch` only re-runs an existing remote tag; push it first |
 
