@@ -373,6 +373,8 @@ pub fn test_connection(model: &str) -> TestResult {
     if let Some(providers) = providers {
         config["providers"] = providers;
     }
+    // Never persist literal credentials in the temporary probe config.
+    crate::apply::strip_provider_credentials(&mut config);
     if let Err(e) = fs::write(
         dir.join("opencode.jsonc"),
         serde_json::to_string_pretty(&config).unwrap_or_default(),

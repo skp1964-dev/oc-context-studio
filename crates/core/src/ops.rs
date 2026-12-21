@@ -61,7 +61,12 @@ pub fn test_model(model: &str) -> Result<models::TestResult> {
 /// Detect models via `opencode models`, writing the cache when detection
 /// yields anything. Returns the detected list (possibly empty).
 pub fn detect_models_cached() -> Vec<String> {
-    let found = models::detect().unwrap_or_default();
+    let mut found = models::detect().unwrap_or_default();
+    for reference in crate::providers::configured_model_refs() {
+        if !found.contains(&reference) {
+            found.push(reference);
+        }
+    }
     if !found.is_empty() {
         let _ = models::save_cache(&found);
     }
@@ -622,6 +627,7 @@ mod tests {
         Inventory {
             skills,
             servers,
+            providers: Vec::new(),
             policies: Vec::new(),
             native_tools: Vec::new(),
             native_models: Vec::new(),

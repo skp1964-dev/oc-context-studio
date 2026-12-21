@@ -5,6 +5,7 @@ use ocstudio_core::doctor::{doctor, Level};
 use ocstudio_core::library::{self, InstalledSkill};
 use ocstudio_core::measure::{self, Measurement};
 use ocstudio_core::models;
+use ocstudio_core::providers::{self, ModelInfo, ProbeResult};
 use ocstudio_core::{apply, inventory, ops, profile, Inventory, Profile};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -16,7 +17,9 @@ mod launcher;
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("usage: ocstudio [--profile NAME] [--tab skills|mcp|instructions|findings]");
+        println!(
+            "usage: ocstudio [--profile NAME] [--tab skills|mcp|instructions|findings|providers]"
+        );
         return Ok(());
     }
     let opts = eframe::NativeOptions {
@@ -40,6 +43,7 @@ enum Tab {
     Mcp,
     Instructions,
     Findings,
+    Providers,
 }
 
 enum MeasureMsg {
@@ -102,6 +106,47 @@ impl OnboardState {
     }
 }
 
+#[derive(Default)]
+struct ProviderState {
+    id: String,
+    name: String,
+    url: String,
+    kind: providers::ApiKind,
+    api_key_env: String,
+    /// One-time token held only in memory for probing/testing; never saved.
+    api_token: String,
+    test_after: bool,
+    force: bool,
+    probe: Option<ProbeResult>,
+    chosen: std::collections::BTreeSet<String>,
+    configured: Vec<providers::ProviderSummary>,
+    busy: bool,
+    scanning: bool,
+    error: bool,
+    result: Option<String>,
+    remove_confirm: Option<String>,
+    /// Endpoints found by the last localhost scan.
+    discovered: Vec<ProbeResult>,
+    /// Whether the add/edit form is expanded.
+    show_form: bool,
+}
+
+enum ProviderMsg {
+    Probed(Result<ProbeResult, String>),
+    Added(Box<Result<providers::OnboardResult, String>>),
+    Tested(Result<providers::EndpointTest, String>),
+    Scanned(Vec<ProbeResult>),
+}
+
+fn with_configured_models(mut list: Vec<String>) -> Vec<String> {
+    for reference in providers::configured_model_refs() {
+        if !list.contains(&reference) {
+            list.push(reference);
+        }
+    }
+    list
+}
+
 enum Action {
     Save,
     Apply,
@@ -110,6 +155,53 @@ enum Action {
     Delete,
     Revert,
     Refresh,
+}
+
+fn sanitize_provider_id(raw: &str) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for c in raw.trim().chars() {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            out.push(c.to_ascii_lowercase());
+            dash = false;
+        } else if c == '-' {
+            out.push('-');
+            dash = false;
+        } else if !dash {
+            out.push('-');
+            dash = true;
+        }
+    }
+    let out = out.trim_matches('-').to_string();
+    if out.is_empty() || out.len() > 64 {
+        String::new()
+    } else {
+        out
+    }
+}
+
+fn suggest_provider_id(probe: &ProbeResult) -> Option<String> {
+    if let Some(owner) = probe.models.iter().find_map(|m| m.owned_by.as_deref()) {
+        let id = sanitize_provider_id(owner);
+        if !id.is_empty() {
+            return Some(id);
+        }
+    }
+    let after = probe
+        .base_url
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(&probe.base_url);
+    let authority = after.split('/').next().unwrap_or("");
+    let host = authority
+        .rsplit_once(':')
+        .map(|(h, _)| h)
+        .unwrap_or(authority);
+    if matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
+        return Some("local".to_string());
+    }
+    let id = sanitize_provider_id(host);
+    (!id.is_empty()).then_some(id)
 }
 
 fn parse_kv(text: &str) -> Result<BTreeMap<String, String>, String> {
@@ -152,6 +244,8 @@ struct App {
     test_window: bool,
     onboard: Option<OnboardState>,
     onboard_rx: Option<Receiver<OnboardMsg>>,
+    provider: Option<ProviderState>,
+    provider_rx: Option<Receiver<ProviderMsg>>,
     folder_rx: Option<Receiver<Option<PathBuf>>>,
     folder_picking: bool,
     launch_target: apply::LaunchTarget,
@@ -179,7 +273,7 @@ impl App {
             cwd,
             measure_rx: None,
             measuring: false,
-            models: cache.models,
+            models: with_configured_models(cache.models),
             recent_models: recent.models,
             models_rx: None,
             models_loading: false,
@@ -193,6 +287,11 @@ impl App {
             test_window: false,
             onboard: None,
             onboard_rx: None,
+            provider: Some(ProviderState {
+                configured: providers::list_providers().unwrap_or_default(),
+                ..ProviderState::default()
+            }),
+            provider_rx: None,
             folder_rx: None,
             folder_picking: false,
 
@@ -225,6 +324,7 @@ impl App {
                 "mcp" => Tab::Mcp,
                 "instructions" => Tab::Instructions,
                 "findings" => Tab::Findings,
+                "providers" => Tab::Providers,
                 _ => Tab::Skills,
             };
         }
@@ -289,6 +389,7 @@ impl App {
         match rx.try_recv() {
             Ok(found) => {
                 self.models_loading = false;
+                let found = with_configured_models(found);
                 if !found.is_empty() {
                     self.models = found;
                     self.models_updated = Some(models::now_secs());
@@ -560,6 +661,1025 @@ impl App {
                 if let Some(o) = &mut self.onboard {
                     o.busy = false;
                 }
+            }
+        }
+    }
+
+    fn start_provider_probe(&mut self) {
+        let Some(p) = &self.provider else {
+            return;
+        };
+        if p.busy {
+            return;
+        }
+        let url = p.url.trim().to_string();
+        let kind = p.kind;
+        let env = p.api_key_env.trim().to_string();
+        let env = (!env.is_empty()).then_some(env);
+        let token = p.api_token.trim().to_string();
+        let token = (!token.is_empty()).then_some(token);
+        let test_after = p.test_after;
+        if url.is_empty() {
+            if let Some(p) = &mut self.provider {
+                p.error = true;
+                p.result = Some("Base URL is empty".into());
+            }
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.provider_rx = Some(rx);
+        if let Some(p) = &mut self.provider {
+            p.busy = true;
+            p.error = false;
+            p.result = None;
+            p.probe = None;
+        }
+        self.status = "Probing provider endpoint…".to_string();
+        std::thread::spawn(move || {
+            let r = (|| -> Result<ProbeResult, String> {
+                let mut probe =
+                    providers::probe_endpoint_with(&url, kind, env.as_deref(), token.as_deref())
+                        .map_err(|e| format!("{e:#}"))?;
+                if test_after {
+                    let first = probe
+                        .models
+                        .first()
+                        .ok_or_else(|| "probe returned no models to test".to_string())?;
+                    let result = providers::test_endpoint(
+                        kind,
+                        &probe.base_url,
+                        &first.id,
+                        env.as_deref(),
+                        token.as_deref(),
+                    )
+                    .map_err(|e| format!("{e:#}"))?;
+                    probe.test = Some(result);
+                }
+                Ok(probe)
+            })();
+            let _ = tx.send(ProviderMsg::Probed(r));
+        });
+    }
+
+    fn start_provider_add(&mut self) {
+        let Some(p) = &self.provider else {
+            return;
+        };
+        if p.busy {
+            return;
+        }
+        let Some(probe) = p.probe.as_ref() else {
+            if let Some(p) = &mut self.provider {
+                p.error = true;
+                p.result = Some("Probe the endpoint first to choose models".into());
+            }
+            return;
+        };
+        let models: Vec<ModelInfo> = probe
+            .models
+            .iter()
+            .filter(|m| p.chosen.contains(&m.id))
+            .cloned()
+            .collect();
+        let id = p.id.trim().to_string();
+        let name = p.name.trim().to_string();
+        let base_url = probe.base_url.clone();
+        let kind = p.kind;
+        let env = p.api_key_env.trim().to_string();
+        let env = (!env.is_empty()).then_some(env);
+        let token = p.api_token.trim().to_string();
+        let token = (!token.is_empty()).then_some(token);
+        let test_after = p.test_after;
+        let force = p.force;
+        if !library::valid_name(&id) {
+            if let Some(p) = &mut self.provider {
+                p.error = true;
+                p.result = Some("Provider id must use letters, digits, '-' or '_'".into());
+            }
+            return;
+        }
+        if models.is_empty() {
+            if let Some(p) = &mut self.provider {
+                p.error = true;
+                p.result = Some("Select at least one model to add".into());
+            }
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.provider_rx = Some(rx);
+        if let Some(p) = &mut self.provider {
+            p.busy = true;
+            p.error = false;
+            p.result = None;
+        }
+        self.status = format!("Adding provider {id}…");
+        std::thread::spawn(move || {
+            let r = (|| -> Result<providers::OnboardResult, String> {
+                let mut tested = None;
+                if test_after {
+                    let first = models
+                        .first()
+                        .ok_or_else(|| "select a model to test".to_string())?;
+                    let result = providers::test_endpoint(
+                        kind,
+                        &base_url,
+                        &first.id,
+                        env.as_deref(),
+                        token.as_deref(),
+                    )
+                    .map_err(|e| format!("{e:#}"))?;
+                    if !result.ok {
+                        return Err(format!("connection test failed: {}", result.error));
+                    }
+                    tested = Some(result);
+                }
+                let mut result = providers::write_provider(&providers::ProviderDraft {
+                    id: &id,
+                    name: (!name.is_empty()).then_some(name.as_str()),
+                    base_url: &base_url,
+                    kind,
+                    api_key_env: env.as_deref(),
+                    api_key: token.as_deref(),
+                    models: &models,
+                    force,
+                })
+                .map_err(|e| format!("{e:#}"))?;
+                result.test = tested;
+                Ok(result)
+            })();
+            let _ = tx.send(ProviderMsg::Added(Box::new(r)));
+        });
+    }
+
+    fn start_provider_test(&mut self, id: String) {
+        let Some(p) = &self.provider else {
+            return;
+        };
+        if p.busy {
+            return;
+        }
+        let env = p.api_key_env.trim().to_string();
+        let env = (!env.is_empty()).then_some(env);
+        let token = p.api_token.trim().to_string();
+        let token = (!token.is_empty()).then_some(token);
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.provider_rx = Some(rx);
+        if let Some(p) = &mut self.provider {
+            p.busy = true;
+            p.error = false;
+            p.result = None;
+            p.remove_confirm = None;
+        }
+        self.status = format!("Testing provider {id}…");
+        std::thread::spawn(move || {
+            let r = providers::test_configured(&id, None, env.as_deref(), token.as_deref())
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(ProviderMsg::Tested(r));
+        });
+    }
+
+    fn remove_provider_now(&mut self, id: &str) {
+        match providers::remove_provider(id) {
+            Ok(removed) => {
+                let list = providers::list_providers().unwrap_or_default();
+                let message = if removed {
+                    format!("Removed provider {id}")
+                } else {
+                    format!("No provider named {id}")
+                };
+                if let Some(p) = &mut self.provider {
+                    p.configured = list;
+                    p.remove_confirm = None;
+                    p.error = false;
+                    p.result = Some(message.clone());
+                }
+                if removed {
+                    self.inv = inventory::scan(&self.cwd);
+                    self.refresh_models();
+                }
+                self.status = message;
+            }
+            Err(e) => {
+                let message = format!("{e:#}");
+                if let Some(p) = &mut self.provider {
+                    p.remove_confirm = None;
+                    p.error = true;
+                    p.result = Some(message.clone());
+                }
+                self.status = "Removing provider failed".to_string();
+            }
+        }
+    }
+
+    fn set_provider_enabled_now(&mut self, id: &str, enabled: bool) {
+        match providers::set_enabled(id, enabled) {
+            Ok(result) => {
+                let list = providers::list_providers().unwrap_or_default();
+                let message = if result.changed {
+                    format!(
+                        "{} provider {id}",
+                        if enabled { "Enabled" } else { "Disabled" }
+                    )
+                } else {
+                    format!(
+                        "Provider {id} was already {}",
+                        if enabled { "enabled" } else { "disabled" }
+                    )
+                };
+                if let Some(p) = &mut self.provider {
+                    p.configured = list;
+                    p.error = false;
+                    p.result = Some(message.clone());
+                }
+                if result.changed {
+                    self.inv = inventory::scan(&self.cwd);
+                    self.refresh_models();
+                }
+                self.status = message;
+            }
+            Err(e) => {
+                let message = format!("{e:#}");
+                if let Some(p) = &mut self.provider {
+                    p.error = true;
+                    p.result = Some(message.clone());
+                }
+                self.status = "Changing provider state failed".to_string();
+            }
+        }
+    }
+
+    fn drain_provider(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.provider_rx.take() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(ProviderMsg::Probed(Ok(probe))) => {
+                let count = probe.models.len();
+                let suggested = suggest_provider_id(&probe);
+                let owner = probe.models.iter().find_map(|m| m.owned_by.clone());
+                let failed_test = probe.test.as_ref().filter(|t| !t.ok);
+                let message = match &probe.test {
+                    Some(test) if !test.ok => format!(
+                        "Probed {count} model(s) at {} but connection test failed: {}",
+                        probe.models_url, test.error
+                    ),
+                    Some(test) => format!(
+                        "Probed {count} model(s) at {} · test OK ({}ms)",
+                        probe.models_url, test.elapsed_ms
+                    ),
+                    None => format!("Probed {count} model(s) at {}", probe.models_url),
+                };
+                if let Some(p) = &mut self.provider {
+                    p.busy = false;
+                    p.error = failed_test.is_some();
+                    if p.id.trim().is_empty() {
+                        if let Some(id) = suggested {
+                            p.id = id;
+                        }
+                    }
+                    if p.name.trim().is_empty() {
+                        if let Some(owner) = owner {
+                            p.name = owner;
+                        }
+                    }
+                    p.chosen = probe.models.iter().map(|m| m.id.clone()).collect();
+                    p.result = Some(message.clone());
+                    p.probe = Some(probe);
+                    p.show_form = true;
+                }
+                self.status = format!("Probed {count} model(s)");
+            }
+            Ok(ProviderMsg::Probed(Err(e))) => {
+                if let Some(p) = &mut self.provider {
+                    p.busy = false;
+                    p.error = true;
+                    p.result = Some(e);
+                }
+                self.status = "Provider probe failed".to_string();
+            }
+            Ok(ProviderMsg::Added(result)) => match *result {
+                Ok(result) => {
+                    let mut message = format!(
+                        "Added provider {} to {} ({} model(s))",
+                        result.id,
+                        result.path.display(),
+                        result.models.len()
+                    );
+                    if let Some(test) = &result.test {
+                        if test.ok {
+                            message.push_str(&format!(" · test OK ({}ms)", test.elapsed_ms));
+                        } else {
+                            message.push_str(&format!(" · test FAILED: {}", test.error));
+                        }
+                    }
+                    let list = providers::list_providers().unwrap_or_default();
+                    if let Some(p) = &mut self.provider {
+                        p.configured = list;
+                        p.busy = false;
+                        p.error = result.test.as_ref().is_some_and(|test| !test.ok);
+                        p.result = Some(message.clone());
+                        p.api_token.clear();
+                    }
+                    self.inv = inventory::scan(&self.cwd);
+                    self.refresh_models();
+                    self.status = message;
+                }
+                Err(e) => {
+                    if let Some(p) = &mut self.provider {
+                        p.busy = false;
+                        p.error = true;
+                        p.result = Some(e);
+                    }
+                    self.status = "Adding provider failed".to_string();
+                }
+            },
+            Ok(ProviderMsg::Tested(Ok(test))) => {
+                let message = if test.ok {
+                    format!(
+                        "Connection OK: {} · {} · {}ms · {}",
+                        test.model,
+                        test.url,
+                        test.elapsed_ms,
+                        test.text.trim()
+                    )
+                } else {
+                    format!(
+                        "Connection failed: {} · {} · HTTP {} · {}",
+                        test.model, test.url, test.status, test.error
+                    )
+                };
+                if let Some(p) = &mut self.provider {
+                    p.busy = false;
+                    p.error = !test.ok;
+                    p.result = Some(message.clone());
+                }
+                self.status = if test.ok {
+                    format!("Connection OK: {}", test.model)
+                } else {
+                    format!("Connection failed: {}", test.model)
+                };
+            }
+            Ok(ProviderMsg::Tested(Err(e))) => {
+                if let Some(p) = &mut self.provider {
+                    p.busy = false;
+                    p.error = true;
+                    p.result = Some(e);
+                }
+                self.status = "Provider test failed".to_string();
+            }
+            Ok(ProviderMsg::Scanned(found)) => {
+                let count = found.len();
+                let detail = if count == 0 {
+                    "No local model server answered (tried Basalt :8080, Ollama :11434, \
+                     LM Studio :1234, vLLM :8000). Start one or add a custom endpoint."
+                        .to_string()
+                } else {
+                    format!(
+                        "Found {count} local endpoint(s): {}",
+                        found
+                            .iter()
+                            .map(|f| f.base_url.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                };
+                if let Some(p) = &mut self.provider {
+                    p.scanning = false;
+                    p.busy = false;
+                    p.error = false;
+                    p.discovered = found;
+                    if !p.discovered.is_empty() {
+                        p.show_form = true;
+                    }
+                    p.result = Some(detail.clone());
+                }
+                self.status = if count == 0 {
+                    "No local model servers found".to_string()
+                } else {
+                    format!("Found {count} local endpoint(s)")
+                };
+            }
+            Err(TryRecvError::Empty) => {
+                self.provider_rx = Some(rx);
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
+            Err(TryRecvError::Disconnected) => {
+                if let Some(p) = &mut self.provider {
+                    p.busy = false;
+                    p.scanning = false;
+                }
+            }
+        }
+    }
+    fn start_provider_scan(&mut self) {
+        if self.provider.as_ref().is_some_and(|p| p.busy || p.scanning) {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.provider_rx = Some(rx);
+        if let Some(p) = &mut self.provider {
+            p.busy = true;
+            p.scanning = true;
+            p.error = false;
+            p.result = None;
+            p.discovered.clear();
+        }
+        self.status = "Scanning local model servers…".to_string();
+        std::thread::spawn(move || {
+            let found = providers::discover_local();
+            let _ = tx.send(ProviderMsg::Scanned(found));
+        });
+    }
+
+    fn providers_tab(&mut self, ui: &mut egui::Ui) {
+        if self.provider.is_none() {
+            self.provider = Some(ProviderState {
+                configured: providers::list_providers().unwrap_or_default(),
+                ..ProviderState::default()
+            });
+        }
+
+        let mut scan_clicked = false;
+        let mut refresh_clicked = false;
+        let mut test_provider: Option<String> = None;
+        let mut toggle_provider: Option<(String, bool)> = None;
+        let mut remove_provider: Option<String> = None;
+        let mut edit_provider: Option<providers::ProviderSummary> = None;
+        let mut use_model: Option<String> = None;
+        let mut preset_clicked: Option<providers::LocalPreset> = None;
+        let mut discovered_clicked: Option<ProbeResult> = None;
+        let mut probe_clicked = false;
+        let mut add_clicked = false;
+
+        ui.horizontal(|ui| {
+            ui.heading("Model providers");
+            ui.small(
+                "Global to this machine: entries live in the active native OpenCode config, \
+                 not in a profile.",
+            );
+        });
+        ui.horizontal(|ui| {
+            let busy = self.provider.as_ref().is_some_and(|p| p.busy);
+            if ui
+                .add_enabled(!busy, egui::Button::new("Scan localhost"))
+                .on_hover_text(
+                    "Probe Basalt :8080, Ollama :11434, LM Studio :1234 and vLLM :8000 in \
+                     parallel. Nothing is written until you add a provider.",
+                )
+                .clicked()
+            {
+                scan_clicked = true;
+            }
+            if ui
+                .button("Add custom endpoint")
+                .on_hover_text(
+                    "Open the add/edit form for any OpenAI- or Anthropic-compatible URL.",
+                )
+                .clicked()
+            {
+                if let Some(p) = &mut self.provider {
+                    p.show_form = true;
+                    p.probe = None;
+                    p.chosen.clear();
+                    p.error = false;
+                    p.result = None;
+                }
+            }
+            if ui
+                .button("Refresh list")
+                .on_hover_text("Re-read providers from the active native config.")
+                .clicked()
+            {
+                refresh_clicked = true;
+            }
+            if let Some(p) = self.provider.as_ref() {
+                if p.busy {
+                    ui.spinner();
+                    ui.label(if p.scanning {
+                        "Scanning localhost…"
+                    } else {
+                        "Working…"
+                    });
+                }
+            }
+        });
+        ui.separator();
+
+        if let Some(p) = &mut self.provider {
+            ui.horizontal(|ui| {
+                ui.strong(format!("Configured providers ({})", p.configured.len()));
+                if p.configured.is_empty() {
+                    ui.small("none yet — scan localhost or add an endpoint");
+                }
+            });
+            if p.configured.is_empty() {
+                ui.add_space(4.0);
+            } else {
+                for provider in &p.configured {
+                    ui.group(|ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(&provider.id).strong());
+                            if provider.disabled {
+                                ui.label(
+                                    RichText::new("disabled")
+                                        .color(Color32::from_rgb(210, 150, 70)),
+                                );
+                            }
+                            ui.small(format!("[{}] {}", provider.block, provider.kind.label()));
+                            if let Some(name) = &provider.name {
+                                ui.label(name);
+                            }
+                            if let Some(base) = &provider.base_url {
+                                ui.small(base);
+                            }
+                            if let Some(env) = &provider.api_key_env {
+                                ui.small(format!("{{env:{env}}}"));
+                            }
+                        });
+                        if provider.models.is_empty() {
+                            ui.small("no models declared");
+                        } else {
+                            ui.horizontal_wrapped(|ui| {
+                                for model in &provider.models {
+                                    let full = format!("{}/{}", provider.id, model);
+                                    let label = match provider.model_contexts.get(model) {
+                                        Some(context) => format!("{full} · {context}"),
+                                        None => full.clone(),
+                                    };
+                                    let enabled = !provider.disabled && !p.busy;
+                                    if ui
+                                        .add_enabled(enabled, egui::Button::new(label).small())
+                                        .on_hover_text(if provider.disabled {
+                                            "Enable this provider to use its models."
+                                        } else {
+                                            "Use this model in the current profile and test it."
+                                        })
+                                        .clicked()
+                                    {
+                                        use_model = Some(full);
+                                    }
+                                }
+                            });
+                        }
+                        ui.horizontal(|ui| {
+                            let (toggle_label, toggle_enabled, toggle_tip) = if provider.disabled {
+                                (
+                                    "Enable",
+                                    true,
+                                    "Enable this provider: remove it from disabled_providers \
+                                     (and, when an enabled_providers allowlist exists, add it \
+                                     there). The declaration is unchanged.",
+                                )
+                            } else {
+                                (
+                                    "Disable",
+                                    false,
+                                    "Disable this provider: keep its declaration but add it \
+                                     to disabled_providers so OpenCode, model pickers and \
+                                     profiles ignore it.",
+                                )
+                            };
+                            if ui
+                                .add_enabled(!p.busy, egui::Button::new(toggle_label))
+                                .on_hover_text(toggle_tip)
+                                .clicked()
+                            {
+                                toggle_provider = Some((provider.id.clone(), toggle_enabled));
+                            }
+                            if ui
+                                .add_enabled(!p.busy, egui::Button::new("Test"))
+                                .on_hover_text(
+                                    "Send one tiny completion/message request using the \
+                                     declared model and credentials.",
+                                )
+                                .clicked()
+                            {
+                                test_provider = Some(provider.id.clone());
+                            }
+                            if ui
+                                .add_enabled(!p.busy, egui::Button::new("Edit"))
+                                .on_hover_text(
+                                    "Load this provider into the form; probe, choose models and \
+                                     add with Overwrite to change it.",
+                                )
+                                .clicked()
+                            {
+                                edit_provider = Some(provider.clone());
+                            }
+                            if p.remove_confirm.as_deref() == Some(provider.id.as_str()) {
+                                if ui
+                                    .add_enabled(!p.busy, egui::Button::new("Confirm remove"))
+                                    .clicked()
+                                {
+                                    remove_provider = Some(provider.id.clone());
+                                }
+                                if ui.button("Cancel").clicked() {
+                                    p.remove_confirm = None;
+                                }
+                            } else if ui
+                                .add_enabled(!p.busy, egui::Button::new("Remove"))
+                                .on_hover_text(
+                                    "Remove the provider from the active native config \
+                                     (backed up first).",
+                                )
+                                .clicked()
+                            {
+                                p.remove_confirm = Some(provider.id.clone());
+                            }
+                        });
+                    });
+                }
+            }
+
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.strong("Quick add");
+                ui.small("fill and probe a common local server");
+            });
+            ui.horizontal_wrapped(|ui| {
+                for preset in providers::LOCAL_PRESETS {
+                    if ui
+                        .add_enabled(
+                            !p.busy,
+                            egui::Button::new(format!("{} · {}", preset.label, preset.url)),
+                        )
+                        .on_hover_text(format!(
+                            "Probe {} as an {}-compatible endpoint.",
+                            preset.url,
+                            preset.kind.label()
+                        ))
+                        .clicked()
+                    {
+                        preset_clicked = Some(*preset);
+                    }
+                }
+            });
+
+            if !p.discovered.is_empty() {
+                ui.add_space(6.0);
+                ui.strong(format!("Found on localhost ({})", p.discovered.len()));
+                for found in &p.discovered {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(&found.base_url).strong());
+                        ui.small(format!(
+                            "{} · {} model(s)",
+                            found.kind.label(),
+                            found.models.len()
+                        ));
+                        for model in found.models.iter().take(6) {
+                            ui.small(&model.id);
+                        }
+                        if found.models.len() > 6 {
+                            ui.small(format!("+{} more", found.models.len() - 6));
+                        }
+                        if ui.button("Use").clicked() {
+                            discovered_clicked = Some(found.clone());
+                        }
+                    });
+                }
+            }
+
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let label = if p.show_form {
+                    "▾ Add / edit endpoint"
+                } else {
+                    "▸ Add / edit endpoint"
+                };
+                if ui.button(label).clicked() {
+                    p.show_form = !p.show_form;
+                }
+                if p.show_form && p.force {
+                    ui.small(format!(
+                        "overwrite mode for {}",
+                        if p.id.trim().is_empty() {
+                            "the next provider"
+                        } else {
+                            p.id.trim()
+                        }
+                    ));
+                }
+            });
+
+            if p.show_form {
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label("Protocol").on_hover_text(
+                        "OpenAI uses /v1/models + /v1/chat/completions; Anthropic uses \
+                         /v1/models + /v1/messages with x-api-key and anthropic-version \
+                         headers.",
+                    );
+                    if ui
+                        .selectable_value(
+                            &mut p.kind,
+                            providers::ApiKind::OpenAi,
+                            "OpenAI-compatible",
+                        )
+                        .changed()
+                    {
+                        p.probe = None;
+                        p.result = None;
+                    }
+                    if ui
+                        .selectable_value(
+                            &mut p.kind,
+                            providers::ApiKind::Anthropic,
+                            "Anthropic-compatible",
+                        )
+                        .changed()
+                    {
+                        p.probe = None;
+                        p.result = None;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Base URL").on_hover_text(
+                        "Base URL or /models URL, for example http://127.0.0.1:8080/v1. \
+                         A root URL tries /v1/models, then /models.",
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut p.url)
+                            .hint_text("http://127.0.0.1:8080/v1")
+                            .desired_width(390.0),
+                    );
+                    if ui
+                        .add_enabled(!p.busy, egui::Button::new("Probe"))
+                        .on_hover_text("Fetch the endpoint's model list with curl.")
+                        .clicked()
+                    {
+                        probe_clicked = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("API key env").on_hover_text(
+                        "Optional environment variable holding the API token. Stored as \
+                         {env:VAR}; literal keys are never written to the config.",
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut p.api_key_env)
+                            .hint_text("MY_API_KEY (optional)")
+                            .desired_width(240.0),
+                    );
+                    ui.small("stored as {env:VAR}");
+                });
+                ui.horizontal(|ui| {
+                    ui.label("One-time token").on_hover_text(
+                        "Optional token used only for this probe/test and kept in memory. \
+                         It is never written to the config; use API key env for the stored \
+                         reference.",
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut p.api_token)
+                            .password(true)
+                            .hint_text("not saved (optional)")
+                            .desired_width(240.0),
+                    );
+                    ui.checkbox(&mut p.test_after, "Test connection")
+                        .on_hover_text(
+                        "Probe (and for Add, before writing) sends one tiny completion/message \
+                         request to the first selected model.",
+                    );
+                });
+                let models = p
+                    .probe
+                    .as_ref()
+                    .map(|pr| pr.models.clone())
+                    .unwrap_or_default();
+                let probe_meta = p
+                    .probe
+                    .as_ref()
+                    .map(|pr| (pr.base_url.clone(), pr.models_url.clone()));
+                if let Some((base_url, models_url)) = probe_meta {
+                    ui.separator();
+                    ui.small(format!(
+                        "Config base URL: {base_url}  ·  probed {models_url}"
+                    ));
+                    ui.horizontal(|ui| {
+                        ui.label("Provider id")
+                            .on_hover_text("Letters, digits, '-' or '_'. Used as <id>/<model>.");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut p.id)
+                                .hint_text("basalt")
+                                .desired_width(150.0),
+                        );
+                        ui.label("Name").on_hover_text("Display name in OpenCode.");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut p.name)
+                                .hint_text("Basalt")
+                                .desired_width(170.0),
+                        );
+                        ui.checkbox(&mut p.force, "Overwrite")
+                            .on_hover_text("Replace an existing provider with the same id.");
+                    });
+                    ui.label(format!("Models ({})", models.len()));
+                    egui::ScrollArea::vertical()
+                        .max_height(220.0)
+                        .show(ui, |ui| {
+                            for model in &models {
+                                let mut checked = p.chosen.contains(&model.id);
+                                let mut details = Vec::new();
+                                if let Some(context) = model.context {
+                                    details.push(format!("context={context}"));
+                                }
+                                if let Some(output) = model.output {
+                                    details.push(format!("output={output}"));
+                                }
+                                if !model.input_modalities.is_empty() {
+                                    details.push(format!(
+                                        "input={}",
+                                        model.input_modalities.join(",")
+                                    ));
+                                }
+                                if !model.output_modalities.is_empty() {
+                                    details.push(format!(
+                                        "output={}",
+                                        model.output_modalities.join(",")
+                                    ));
+                                }
+                                if model.reasoning_supported == Some(true) {
+                                    if model.reasoning_efforts.is_empty() {
+                                        details.push("reasoning=yes".into());
+                                    } else {
+                                        details.push(format!(
+                                            "reasoning={}",
+                                            model.reasoning_efforts.join(",")
+                                        ));
+                                    }
+                                }
+                                if let Some(tools) = model.tools {
+                                    details.push(format!("tools={tools}"));
+                                }
+                                if let Some(owner) = &model.owned_by {
+                                    details.push(format!("owned_by={owner}"));
+                                }
+                                ui.horizontal(|ui| {
+                                    if ui.checkbox(&mut checked, &model.id).changed() {
+                                        if checked {
+                                            p.chosen.insert(model.id.clone());
+                                        } else {
+                                            p.chosen.remove(&model.id);
+                                        }
+                                    }
+                                    if !details.is_empty() {
+                                        ui.small(details.join("  "));
+                                    }
+                                });
+                            }
+                        });
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        let label = if p.force {
+                            "Add / update provider"
+                        } else {
+                            "Add provider"
+                        };
+                        if ui
+                            .add_enabled(!p.busy && !p.chosen.is_empty(), egui::Button::new(label))
+                            .on_hover_text(
+                                "Write providers.<id> to the active native config (backed up, \
+                                 validated, atomic).",
+                            )
+                            .clicked()
+                        {
+                            add_clicked = true;
+                        }
+                        if p.busy {
+                            ui.spinner();
+                            ui.label("Working…");
+                        }
+                    });
+                    if p.api_token.trim().is_empty() && p.api_key_env.trim().is_empty() {
+                        ui.small(
+                            "No credentials will be written (token optional for no-auth \
+                             endpoints).",
+                        );
+                    }
+                } else {
+                    ui.separator();
+                    ui.small(format!(
+                        "Writes to {}",
+                        ocstudio_core::config_edit::native_config_path().display()
+                    ));
+                    if p.busy {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Probing endpoint…");
+                        });
+                    }
+                }
+            }
+
+            if let Some(r) = &p.result {
+                ui.separator();
+                let color = if p.error {
+                    Color32::from_rgb(220, 80, 80)
+                } else {
+                    Color32::from_rgb(90, 180, 110)
+                };
+                ui.label(RichText::new(r).color(color));
+            }
+        }
+
+        if refresh_clicked {
+            let list = providers::list_providers().unwrap_or_default();
+            if let Some(p) = &mut self.provider {
+                p.configured = list;
+                p.error = false;
+                p.result = Some("Provider list refreshed".to_string());
+            }
+            self.inv = inventory::scan(&self.cwd);
+            self.refresh_models();
+            self.status = "Provider list refreshed".to_string();
+        }
+        if scan_clicked {
+            self.start_provider_scan();
+        }
+        if let Some(preset) = preset_clicked {
+            if let Some(p) = &mut self.provider {
+                p.url = preset.url.to_string();
+                p.kind = preset.kind;
+                if p.id.trim().is_empty() {
+                    p.id = sanitize_provider_id(preset.label);
+                }
+                if p.name.trim().is_empty() {
+                    p.name = preset.label.to_string();
+                }
+                p.force = false;
+                p.probe = None;
+                p.chosen.clear();
+                p.show_form = true;
+                p.error = false;
+                p.result = Some(format!("Probing {} at {}…", preset.label, preset.url));
+            }
+            self.start_provider_probe();
+        }
+        if let Some(found) = discovered_clicked {
+            let suggested = suggest_provider_id(&found);
+            if let Some(p) = &mut self.provider {
+                p.url = found.base_url.clone();
+                p.kind = found.kind;
+                if p.id.trim().is_empty() {
+                    if let Some(id) = suggested {
+                        p.id = id;
+                    }
+                }
+                if p.name.trim().is_empty() {
+                    p.name = found
+                        .models
+                        .iter()
+                        .find_map(|m| m.owned_by.clone())
+                        .unwrap_or_default();
+                }
+                p.chosen = found.models.iter().map(|m| m.id.clone()).collect();
+                p.probe = Some(found);
+                p.show_form = true;
+                p.force = false;
+                p.error = false;
+                p.result = Some("Endpoint loaded; review models and click Add provider.".into());
+            }
+        }
+        if let Some(provider) = edit_provider {
+            if let Some(p) = &mut self.provider {
+                p.id = provider.id.clone();
+                p.name = provider.name.clone().unwrap_or_default();
+                p.url = provider.base_url.clone().unwrap_or_default();
+                p.kind = provider.kind;
+                p.api_key_env = provider.api_key_env.clone().unwrap_or_default();
+                p.api_token.clear();
+                p.force = true;
+                p.probe = None;
+                p.chosen.clear();
+                p.show_form = true;
+                p.error = false;
+                p.result = Some(format!(
+                    "Editing {}; click Probe, choose models, then Add / update provider.",
+                    provider.id
+                ));
+            }
+        }
+        if let Some((id, enabled)) = toggle_provider {
+            self.set_provider_enabled_now(&id, enabled);
+        }
+        if let Some(id) = test_provider {
+            self.start_provider_test(id);
+        }
+        if let Some(id) = remove_provider {
+            self.remove_provider_now(&id);
+        }
+        if probe_clicked {
+            self.start_provider_probe();
+        }
+        if add_clicked {
+            self.start_provider_add();
+        }
+        if let Some(model) = use_model {
+            if let Some(prof) = self.cur_mut() {
+                prof.model = Some(model.clone());
+                self.dirty = true;
+                self.status = format!("Selected {model}");
+                self.start_test(model);
+            } else {
+                self.status = "Create or select a profile before choosing a model".to_string();
             }
         }
     }
@@ -1113,6 +2233,7 @@ impl eframe::App for App {
         self.drain_models(ctx);
         self.drain_test(ctx);
         self.drain_onboard(ctx);
+        self.drain_provider(ctx);
         self.drain_folder(ctx);
         self.launcher.drain(ctx);
         self.drain_launch(ctx);
@@ -1197,6 +2318,17 @@ impl eframe::App for App {
                     .clicked()
                 {
                     action = Some(Action::Refresh);
+                }
+                if ui
+                    .button("Providers")
+                    .on_hover_text(
+                        "Manage global model providers: scan localhost, probe an OpenAI- or \
+                         Anthropic-compatible endpoint, test it, enable/disable it, and add \
+                         or remove models in the native OpenCode config.",
+                    )
+                    .clicked()
+                {
+                    self.tab = Tab::Providers;
                 }
                 if ui
                     .button("Save")
@@ -1435,8 +2567,18 @@ impl eframe::App for App {
                     .on_hover_text("Files merged into every request (AGENTS.md and extras).");
                 ui.selectable_value(&mut self.tab, Tab::Findings, "Findings")
                     .on_hover_text("Waste and configuration problems detected by the doctor.");
+                ui.selectable_value(&mut self.tab, Tab::Providers, "Providers")
+                    .on_hover_text(
+                        "Manage global model providers, including local Basalt, Ollama, \
+                         LM Studio and vLLM servers.",
+                    );
             });
             ui.separator();
+
+            if self.tab == Tab::Providers {
+                self.providers_tab(ui);
+                return;
+            }
 
             if self.cur().is_none() {
                 ui.label("Create or select a profile.")
@@ -1809,6 +2951,7 @@ impl eframe::App for App {
                             }
                         });
                 }
+                Tab::Providers => {}
             }
         });
 

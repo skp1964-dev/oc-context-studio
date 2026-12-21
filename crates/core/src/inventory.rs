@@ -168,6 +168,8 @@ pub struct Inventory {
     pub skills: Vec<Skill>,
     pub servers: Vec<Server>,
     pub policies: Vec<Policy>,
+    /// Custom providers declared in the config documents (read-only).
+    pub providers: Vec<crate::providers::ProviderSummary>,
     /// Effective tool snapshot from the plugin RPC, when requested. Empty for
     /// the pure offline scan.
     pub native_tools: Vec<NativeTool>,
@@ -687,10 +689,20 @@ fn scan_inner(cwd: &Path, use_native_cache: bool) -> Inventory {
         }
     }
 
+    let mut provider_map: BTreeMap<String, crate::providers::ProviderSummary> = BTreeMap::new();
+    for p in &paths {
+        if let Some(v) = parse_config(p) {
+            for summary in crate::providers::summaries_from_config(&v) {
+                provider_map.insert(summary.id.clone(), summary);
+            }
+        }
+    }
+
     let mut inv = Inventory {
         skills,
         servers: servers.into_values().collect(),
         policies,
+        providers: provider_map.into_values().collect(),
         native_tools: Vec::new(),
         native_models: Vec::new(),
         instruction_files: instructions,
@@ -920,6 +932,7 @@ mod tests {
         let mut inv = Inventory {
             skills: vec![],
             servers: vec![],
+            providers: Vec::new(),
             policies: vec![],
             native_tools: vec![],
             native_models: vec![],
@@ -988,6 +1001,7 @@ mod tests {
                 shadowed: 2,
             }],
             servers: vec![],
+            providers: Vec::new(),
             policies: vec![],
             native_tools: vec![],
             native_models: vec![],

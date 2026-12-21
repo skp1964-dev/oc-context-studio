@@ -176,6 +176,7 @@ mod tests {
         Inventory {
             skills: vec![],
             servers: vec![],
+            providers: Vec::new(),
             policies: vec![],
             native_tools: (0..tools)
                 .map(|index| NativeTool {

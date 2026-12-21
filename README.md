@@ -32,6 +32,16 @@ ocstudio-plugin     one OpenCode plugin package: server + RPC + Desktop GUI
   models, then everything `opencode models` reports.
 - **Test a model** with one click: a tiny prompt through a deny-all probe config
   proves the credential and model id work, and reports latency, tokens and cost.
+- **Probe and declare custom providers** — the GUI **Providers** tab lists,
+  scans localhost (Basalt, Ollama, LM Studio, vLLM), probes, tests, edits and
+  removes providers. `provider probe` inspects an OpenAI- or
+  Anthropic-compatible endpoint's model list, `provider add` writes a V2
+  `providers.<id>` entry (package, base URL, explicit models), `provider test`
+  sends one tiny completion/message request, and `provider list/discover/remove`
+  inspect, find or remove entries. Credentials are stored only as `{env:VAR}`
+  references; one-time tokens for probing or testing are read on stdin and
+  never persisted. Declared models also appear in the model picker, `models`
+  and `profile set --window auto` context lookup.
 - **Onboard or create skills** and register MCP servers natively: install a
   skill from a local path, an HTTPS URL, a GitHub repository or an OpenCode HTTP
   catalog, or scaffold a new `SKILL.md`, into the native OpenCode skills root;
@@ -149,6 +159,14 @@ Selective edits:
 ocstudio-cli profile set work --add-skill kicad --add-mcp context7 --rm-mcp gi
 ocstudio-cli profile set work --window 32000 --model deepseek/deepseek-flash
 ocstudio-cli launch work --strict -- --continue   # legacy isolated runtime
+
+# custom OpenAI- or Anthropic-compatible provider (e.g. local Basalt)
+ocstudio-cli provider probe http://127.0.0.1:8080/v1 --test
+ocstudio-cli provider add basalt --url http://127.0.0.1:8080/v1 \
+  --api-key-env BASALT_API_KEY --test
+ocstudio-cli provider list
+ocstudio-cli provider test basalt
+ocstudio-cli provider remove basalt
 ```
 
 ## Data layout
@@ -207,8 +225,9 @@ Broad denies first, allows last (last match wins). The plan separates:
   `~/.config/opencode/backups/<label>-<timestamp>/`.
 - `runtime/` is generated; delete it freely.
 - Normal apply/profile operations do not edit `opencode.jsonc`. Explicit
-  onboarding, migration, export and plugin registration use the validated
-  `config_edit` path; skill onboarding writes the native skills root.
+  onboarding, migration, export, plugin registration and provider add/remove
+  use the validated `config_edit` path; skill onboarding writes the native
+  skills root. Literal API tokens are never written to the config.
 - `ocstudio-cli apply` is idempotent.
 
 ## Notes / limits
@@ -219,7 +238,8 @@ Broad denies first, allows last (last match wins). The plan separates:
 - A profile's `skills` list is an allowlist; the inventory still scans the full
   roots, so a profile can re-enable a globally denied skill by listing it.
 - `OPENCODE_CONFIG_DIR` isolates global config; credentials and sessions stay in
-  the data directory, so profiles share them.
+  the data directory, so profiles share them. Custom providers store only
+  `{env:VAR}` references, and runtime configs strip literal provider secrets.
 - Built-in virtual skills (`report`, `opencode`) do not appear in the filesystem
   inventory; they can still be listed in a profile and will resolve at runtime.
 

@@ -169,6 +169,7 @@ used for inventory tests. `OPENCODE_BIN` overrides the launched binary.
 crates/core/src/inventory.rs   skill roots, frontmatter, config parsing, deny matching
 crates/core/src/measure.rs     MCP initialize probes (stdio + HTTP), cache
 crates/core/src/models.rs      opencode models discovery, cache, recent models
+crates/core/src/providers.rs   OpenAI-/Anthropic-compatible provider probing, tests, V2 provider config
 crates/core/src/library.rs     native-first skill/MCP onboarding, catalog, legacy migration
 crates/core/src/compare.rs     estimate vs native context/usage comparison
 crates/core/src/agent_api.rs   agent-facing tool catalog and dispatch
@@ -273,10 +274,10 @@ docs/                          DESIGN.md, PLAN.md, PLUGINS.md, AGENT_API.md,
     profile's estimated fixed prompt exceeds its configured window; no profile
     fields are mutated automatically.
 13. **Native config edits go through `config_edit`.** Onboarding, enable/disable/
-    remove, legacy migration, and global export must validate the edited
-    document with `json5`, verify the server, back the original up, and write
-    atomically. New MCP entries default to `disabled: true` to avoid context and
-    connection cost.
+    remove, provider add/remove, legacy migration, and global export must
+    validate the edited document with `json5`, verify the server, back the
+    original up, and write atomically. New MCP entries default to
+    `disabled: true` to avoid context and connection cost.
 14. **Connection tests must stay isolated and cheap.** The probe config denies
     every permission (`action: "*"`), has no MCP servers, runs with
     `OPENCODE_CONFIG_DIR` + `--standalone`, uses `--archived`, and is deleted
@@ -321,6 +322,10 @@ docs/                          DESIGN.md, PLAN.md, PLUGINS.md, AGENT_API.md,
     (`provider`, `id`, `name`, `context`, `input`, `output`) and `budget`/
     `doctor` display the native window when it differs from the profile's
     `model_context`; `profile set --window auto` adopts it explicitly.
+    Configured custom providers are collected into `Inventory.providers`, their
+    declared model refs merge into `ops::detect_models_cached` and the GUI
+    picker, and their declared `limit.context` is the fallback for
+    `profile set --window auto`.
     `compare PROFILE [--session ID]` compares the fast estimate with native
     prompt/parts/buckets/usage from
     `/api/experimental/session/:id/context/usage` (experimental; failures are
@@ -328,6 +333,21 @@ docs/                          DESIGN.md, PLAN.md, PLUGINS.md, AGENT_API.md,
 18. **Strict mode references credentials.** Never copy literal provider
     secrets into the runtime config (see invariant 10). Credentials come from
     the native auth store, environment variables or `{env:...}` references.
+19. **Custom providers probe and store only references.** `providers.rs` supports
+    OpenAI- and Anthropic-compatible endpoints (`--kind openai|anthropic`),
+    writes V2 `providers.<id>` with a `package`, `settings.baseURL`, optional
+    `settings.apiKey: {env:VAR}` and explicit `models`; read-only inventory also
+    recognizes legacy `provider` entries. Probe/test tokens are read via
+    `--api-key-stdin` (never a token argv flag), passed to `curl` through stdin
+    `--config`, and never persisted; `write_provider` refuses a literal token
+    without an env reference. Anthropic probes/tests send `x-api-key` and
+    `anthropic-version: 2023-06-01`; OpenAI sends bearer auth. `provider test`
+    sends a tiny completion (`/chat/completions` or `/messages`, `max_tokens:
+    16`) and exits non-zero on failure or HTTP error. `providers::LOCAL_PRESETS`
+    (Basalt :8080, Ollama :11434, LM Studio :1234, vLLM :8000) drives
+    `provider discover` and the GUI's read-only **Scan localhost**; discovery
+    never writes config. The GUI **Providers** tab is global (no profile
+    required) and supports list, scan, probe, test, add, edit and remove.
 
 ## Adding a feature
 
@@ -447,9 +467,16 @@ screenshot if layout changed.
   only `library/catalog.json` entries are removable/tracked (unless an explicit
   `mcp remove --force` targets an untracked native server).
 - **JSONC edits.** Do not rewrite the whole config or drop comments. The editor
-  walks strings/comments and only touches `mcp.servers.<name>`; if a test fails,
-  fix the walker rather than falling back to `serde_json` serialization. Every
-  onboarding/migration/export write goes through this editor with backups.
+  walks strings/comments and only touches `mcp.servers.<name>`, `plugins` and
+  provider entries (`providers.<id>`, or legacy `provider.<id>` with
+  `--force`); if a test fails, fix the walker rather than falling back to
+  `serde_json` serialization. Every onboarding/migration/export/provider write
+  goes through this editor with backups.
+- **Provider tokens must never leak.** Do not add a CLI flag that accepts a
+  literal token in argv; use `--api-key-stdin` for transient probe/test tokens
+  and `--api-key-env VAR` for the stored `{env:VAR}` reference. If a literal
+  token is supplied without an env reference, `provider add` must refuse to
+  write. Do not print resolved tokens or env values in errors or JSON.
 - **Parser drift in test output.** The probe consumes `opencode run --format
   json` JSONL (`text`, `step_finish`, `error`). Keep the parser tolerant and
   surface `error.message`, not the whole event.

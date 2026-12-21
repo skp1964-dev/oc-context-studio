@@ -139,21 +139,37 @@ fn is_sensitive_header(name: &str) -> bool {
         || name.contains("secret")
 }
 
-/// Strict mode must reference credentials, not copy them. Provider definitions
-/// stay (custom gateways remain usable), but literal credential fields are
-/// removed from the generated runtime config. `{env:...}`-style references and
-/// the native auth store remain available to the isolated runtime.
-fn strip_provider_credentials(base: &mut serde_json::Value) {
+fn strip_secret_fields(container: &mut serde_json::Map<String, serde_json::Value>) {
+    if container
+        .get("apiKey")
+        .map(|v| !is_credential_reference(v))
+        .unwrap_or(false)
+    {
+        container.remove("apiKey");
+    }
+    if let Some(headers) = container.get_mut("headers").and_then(|v| v.as_object_mut()) {
+        headers.retain(|name, value| !is_sensitive_header(name) || is_credential_reference(value));
+    }
+}
+
+fn strip_legacy_provider(provider: &mut serde_json::Value) {
+    if let Some(object) = provider.as_object_mut() {
+        if let Some(options) = object.get_mut("options").and_then(|v| v.as_object_mut()) {
+            strip_secret_fields(options);
+        }
+        strip_secret_fields(object);
+    }
+}
+
+/// Strict mode and isolated probes must reference credentials, not copy them.
+/// Provider definitions stay (custom gateways remain usable), but literal
+/// credential fields are removed from the generated runtime/probe config.
+/// `{env:...}`-style references and the native auth store remain available.
+pub(crate) fn strip_provider_credentials(base: &mut serde_json::Value) {
     if let Some(providers) = base.get_mut("providers").and_then(|v| v.as_object_mut()) {
         for provider in providers.values_mut() {
             if let Some(settings) = provider.get_mut("settings").and_then(|v| v.as_object_mut()) {
-                if settings
-                    .get("apiKey")
-                    .map(|v| !is_credential_reference(v))
-                    .unwrap_or(false)
-                {
-                    settings.remove("apiKey");
-                }
+                strip_secret_fields(settings);
                 if let Some(tls) = settings.get_mut("tls").and_then(|v| v.as_object_mut()) {
                     tls.remove("passphrase");
                 }
@@ -165,16 +181,18 @@ fn strip_provider_credentials(base: &mut serde_json::Value) {
             }
         }
     }
-    // Deprecated V1 `provider` entries: [id, config].
-    if let Some(entries) = base.get_mut("provider").and_then(|v| v.as_array_mut()) {
-        for entry in entries {
-            if let Some(options) = entry
-                .get_mut(1)
-                .and_then(|v| v.get_mut("options"))
-                .and_then(|v| v.as_object_mut())
-            {
-                options.remove("apiKey");
-                options.remove("headers");
+    // Deprecated V1 `provider`: either an object map (current schema) or an
+    // array of [id, config] entries.
+    if let Some(provider) = base.get_mut("provider") {
+        if let Some(entries) = provider.as_array_mut() {
+            for entry in entries {
+                if let Some(config) = entry.get_mut(1) {
+                    strip_legacy_provider(config);
+                }
+            }
+        } else if let Some(map) = provider.as_object_mut() {
+            for config in map.values_mut() {
+                strip_legacy_provider(config);
             }
         }
     }
@@ -1134,6 +1152,7 @@ mod tests {
         let inv = Inventory {
             skills: vec![],
             servers: vec![],
+            providers: Vec::new(),
             policies: vec![],
             native_tools: vec![],
             native_models: vec![],

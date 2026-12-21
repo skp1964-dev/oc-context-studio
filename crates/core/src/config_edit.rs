@@ -1,6 +1,8 @@
 //! Minimal, comment-preserving editor for OpenCode's JSONC configuration.
 //!
-//! Only `mcp.servers.<name>` and the `plugins` array are touched. The result is
+//! Only `mcp.servers.<name>`, the `plugins` array, provider entries
+//! (`providers.<id>`, plus the deprecated `provider.<id>`) and the top-level
+//! `disabled_providers`/`enabled_providers` arrays are touched. The result is
 //! parsed with `json5` before it is written, and the original is backed up first.
 
 use crate::inventory::opencode_config_dir;
@@ -443,6 +445,245 @@ pub fn remove_plugin(text: &str, package: &str) -> Result<(String, bool)> {
     Ok((text.to_string(), false))
 }
 
+fn provider_block(id: &str, config: &Value, indent: &str) -> String {
+    let field_indent = format!("{indent}  ");
+    let pretty_indent = |value: &Value| -> String {
+        let pretty = serde_json::to_string_pretty(value)
+            .unwrap_or_else(|_| serde_json::to_string(value).unwrap_or_else(|_| "null".into()));
+        pretty
+            .lines()
+            .enumerate()
+            .map(|(i, line)| {
+                if i == 0 {
+                    line.to_string()
+                } else {
+                    format!("\n{field_indent}{line}")
+                }
+            })
+            .collect()
+    };
+    let mut out = format!(
+        "{indent}{}: {{\n",
+        serde_json::to_string(id).unwrap_or_else(|_| "\"provider\"".into())
+    );
+    if let Some(obj) = config.as_object() {
+        let len = obj.len();
+        for (i, (k, v)) in obj.iter().enumerate() {
+            out.push_str(&format!(
+                "{field_indent}{}: {}{}\n",
+                serde_json::to_string(k).unwrap_or_default(),
+                pretty_indent(v),
+                if i + 1 == len { "" } else { "," }
+            ));
+        }
+    }
+    out.push_str(&format!("{indent}}}"));
+    out
+}
+
+fn remove_from_container(text: &str, container: &str, id: &str) -> Result<(String, bool)> {
+    let bytes = text.as_bytes();
+    let root_open = skip_ws(bytes, 0, bytes.len());
+    if bytes.get(root_open) != Some(&b'{') {
+        bail!("configuration is not a JSON object");
+    }
+    let root_close = matching(bytes, root_open, bytes.len()).context("unbalanced JSON object")?;
+    let Some((_, container_open, container_close)) =
+        find_prop(bytes, root_open, root_close, container)
+    else {
+        return Ok((text.to_string(), false));
+    };
+    let Some((key_start, _, value_close)) = find_prop(bytes, container_open, container_close, id)
+    else {
+        return Ok((text.to_string(), false));
+    };
+    Ok((remove_prop(text, key_start, value_close), true))
+}
+
+/// Insert or replace a top-level provider entry in the V2 `providers` map.
+///
+/// A matching entry in the deprecated `provider` map is treated as an
+/// existing provider: it is refused without `force` and moved on replacement.
+pub fn upsert_provider(text: &str, id: &str, config: &Value, force: bool) -> Result<String> {
+    if !valid_name(id) {
+        bail!("invalid provider id");
+    }
+    if !config.is_object() {
+        bail!("provider configuration must be a JSON object");
+    }
+    if let Ok(document) = json5::from_str::<Value>(text) {
+        if let Some(value) = document.get("providers") {
+            if !value.is_object() {
+                bail!("`providers` in the configuration is not an object");
+            }
+        }
+        if let Some(value) = document.get("provider") {
+            if !value.is_object() {
+                bail!("`provider` in the configuration is not an object");
+            }
+        }
+    }
+    let bytes = text.as_bytes();
+    let root_open = skip_ws(bytes, 0, bytes.len());
+    if bytes.get(root_open) != Some(&b'{') {
+        bail!("configuration is not a JSON object");
+    }
+    let root_close = matching(bytes, root_open, bytes.len()).context("unbalanced JSON object")?;
+
+    // A legacy provider with the same id would be overridden silently; refuse
+    // unless force is set, then remove it before writing the V2 entry.
+    if let Some((_, legacy_open, legacy_close)) =
+        find_prop(bytes, root_open, root_close, "provider")
+    {
+        if let Some((key_start, _, value_close)) = find_prop(bytes, legacy_open, legacy_close, id) {
+            if !force {
+                bail!("provider '{id}' already exists in the legacy `provider` block (use force)");
+            }
+            let stripped = remove_prop(text, key_start, value_close);
+            return upsert_provider(&stripped, id, config, true);
+        }
+    }
+
+    if let Some((_, providers_open, providers_close)) =
+        find_prop(bytes, root_open, root_close, "providers")
+    {
+        if let Some((key_start, _, value_close)) =
+            find_prop(bytes, providers_open, providers_close, id)
+        {
+            if !force {
+                bail!("provider '{id}' already exists in the config (use force)");
+            }
+            let stripped = remove_prop(text, key_start, value_close);
+            return upsert_provider(&stripped, id, config, true);
+        }
+        let indent = format!("{}  ", indent_before(text, providers_close));
+        let entry = provider_block(id, config, &indent);
+        return Ok(insert_prop(text, providers_open, providers_close, &entry));
+    }
+
+    let root_indent = indent_before(text, root_close);
+    let providers_indent = format!("{root_indent}  ");
+    let entry = provider_block(id, config, &format!("{providers_indent}  "));
+    let prop = format!("{providers_indent}\"providers\": {{\n{entry}\n{providers_indent}}}");
+    Ok(insert_prop(text, root_open, root_close, &prop))
+}
+
+/// Remove `id` from the V2 `providers` map and the deprecated `provider` map.
+pub fn remove_provider(text: &str, id: &str) -> Result<(String, bool)> {
+    if !valid_name(id) {
+        bail!("invalid provider id");
+    }
+    let (first, removed_v2) = remove_from_container(text, "providers", id)?;
+    let (second, removed_legacy) = remove_from_container(&first, "provider", id)?;
+    Ok((second, removed_v2 || removed_legacy))
+}
+
+fn root_object_bounds(text: &str) -> Result<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let root_open = skip_ws(bytes, 0, bytes.len());
+    if bytes.get(root_open) != Some(&b'{') {
+        bail!("configuration is not a JSON object");
+    }
+    let root_close = matching(bytes, root_open, bytes.len()).context("unbalanced JSON object")?;
+    Ok((root_open, root_close))
+}
+
+fn string_array_values(
+    text: &str,
+    open: usize,
+    close: usize,
+) -> Result<Vec<(usize, usize, String)>> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    for (start, end) in array_elements(bytes, open, close) {
+        let value: Value = json5::from_str(&text[start..end])
+            .with_context(|| format!("invalid array element at byte {start}"))?;
+        match value {
+            Value::String(item) => out.push((start, end, item)),
+            _ => bail!("provider enable/disable lists must contain only strings"),
+        }
+    }
+    Ok(out)
+}
+
+/// Add or remove `id` from a top-level string array property. Returns the
+/// updated document and whether anything changed.
+fn set_top_level_string_member(
+    text: &str,
+    key: &str,
+    id: &str,
+    present: bool,
+) -> Result<(String, bool)> {
+    let document: Value = json5::from_str(text).context("configuration is not valid JSONC")?;
+    if !document.is_object() {
+        bail!("configuration is not a JSON object");
+    }
+    if let Some(value) = document.get(key) {
+        if !value.is_array() {
+            bail!("`{key}` in the configuration is not an array");
+        }
+    }
+    let bytes = text.as_bytes();
+    let (root_open, root_close) = root_object_bounds(text)?;
+    let existing = find_array_prop(bytes, root_open, root_close, key);
+    if present {
+        if let Some((_, arr_open, arr_close)) = existing {
+            let values = string_array_values(text, arr_open, arr_close)?;
+            if values.iter().any(|(_, _, value)| value == id) {
+                return Ok((text.to_string(), false));
+            }
+            let entry = serde_json::to_string(id)?;
+            return Ok((
+                append_array_element(text, arr_open, arr_close, &entry),
+                true,
+            ));
+        }
+        let root_indent = indent_before(text, root_close);
+        let entry = serde_json::to_string(id)?;
+        let prop = format!("{root_indent}\"{key}\": [\n{root_indent}  {entry}\n{root_indent}]");
+        return Ok((insert_prop(text, root_open, root_close, &prop), true));
+    }
+    let Some((_, arr_open, arr_close)) = existing else {
+        return Ok((text.to_string(), false));
+    };
+    let values = string_array_values(text, arr_open, arr_close)?;
+    let Some((start, end, _)) = values.into_iter().find(|(_, _, value)| value == id) else {
+        return Ok((text.to_string(), false));
+    };
+    Ok((remove_element(text, start, end), true))
+}
+
+/// Enable or disable a provider by editing only the top-level
+/// `disabled_providers` list (and, when an `enabled_providers` allowlist is
+/// present, ensuring an enabled provider is listed there). Comments and all
+/// other fields are preserved.
+pub fn set_provider_disabled(text: &str, id: &str, disabled: bool) -> Result<(String, bool)> {
+    if !valid_name(id) {
+        bail!("invalid provider id");
+    }
+    let document: Value = json5::from_str(text).context("configuration is not valid JSONC")?;
+    if !document.is_object() {
+        bail!("configuration is not a JSON object");
+    }
+    let (mut out, mut changed) =
+        set_top_level_string_member(text, "disabled_providers", id, disabled)?;
+    if !disabled && document.get("enabled_providers").is_some() {
+        let already_enabled = document
+            .get("enabled_providers")
+            .and_then(Value::as_array)
+            .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(id)));
+        if !already_enabled {
+            let (next, added) = set_top_level_string_member(&out, "enabled_providers", id, true)?;
+            out = next;
+            changed |= added;
+        }
+    }
+    if changed {
+        json5::from_str::<Value>(&out).context("edited configuration is not valid JSONC")?;
+    }
+    Ok((out, changed))
+}
+
 /// Back up `path` (when present) then atomically replace it with `updated`.
 pub fn write_config_atomic(
     dir: &Path,
@@ -468,7 +709,8 @@ pub fn write_config_atomic(
     Ok(())
 }
 
-fn native_config_path() -> PathBuf {
+/// Path of the active native OpenCode config (prefers an existing JSONC file).
+pub fn native_config_path() -> PathBuf {
     let dir = opencode_config_dir();
     if dir.join("opencode.jsonc").is_file() {
         dir.join("opencode.jsonc")
@@ -477,6 +719,17 @@ fn native_config_path() -> PathBuf {
     } else {
         dir.join("opencode.jsonc")
     }
+}
+
+/// Read and parse the active native config, if it exists.
+pub fn read_native_config() -> Result<Option<(PathBuf, Value)>> {
+    let path = native_config_path();
+    let Ok(text) = fs::read_to_string(&path) else {
+        return Ok(None);
+    };
+    let value: Value =
+        json5::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
+    Ok(Some((path, value)))
 }
 
 /// Read `mcp.servers.<name>` from the active native OpenCode config.
@@ -540,6 +793,89 @@ pub fn remove_server(text: &str, name: &str) -> Result<(String, bool)> {
         return Ok((text.to_string(), false));
     };
     Ok((remove_prop(text, key_start, value_close), true))
+}
+
+/// Insert or replace `providers.<id>` in the active native config through
+/// the validated, backed-up, atomic editor.
+pub fn upsert_native_provider(id: &str, config: &Value, force: bool) -> Result<PathBuf> {
+    if !valid_name(id) {
+        bail!("invalid provider id");
+    }
+    if !config.is_object() {
+        bail!("provider configuration must be a JSON object");
+    }
+    let dir = opencode_config_dir();
+    let path = native_config_path();
+    let original = fs::read_to_string(&path).unwrap_or_else(|_| "{}\n".to_string());
+    let updated = upsert_provider(&original, id, config, force)?;
+
+    json5::from_str::<Value>(&updated).context("edited configuration is not valid JSONC")?;
+    let check: Value = json5::from_str(&updated)?;
+    if check.pointer(&format!("/providers/{id}")) != Some(config) {
+        bail!("inserted provider could not be verified");
+    }
+
+    write_config_atomic(&dir, &path, &updated, "provider")?;
+    Ok(path)
+}
+
+/// Enable or disable a declared provider in the active native config through
+/// the validated, comment-preserving, backed-up, atomic editor.
+pub fn set_native_provider_disabled(id: &str, disabled: bool) -> Result<(PathBuf, bool)> {
+    if !valid_name(id) {
+        bail!("invalid provider id");
+    }
+    let dir = opencode_config_dir();
+    let path = native_config_path();
+    let original = fs::read_to_string(&path)
+        .with_context(|| format!("no native config at {}", path.display()))?;
+    let document: Value =
+        json5::from_str(&original).with_context(|| format!("parse {}", path.display()))?;
+    if document.pointer(&format!("/providers/{id}")).is_none()
+        && document.pointer(&format!("/provider/{id}")).is_none()
+    {
+        bail!("provider '{id}' is not declared in {}", path.display());
+    }
+    let (updated, changed) = set_provider_disabled(&original, id, disabled)?;
+    if !changed {
+        return Ok((path, false));
+    }
+    let check: Value = json5::from_str(&updated)?;
+    let listed = check
+        .get("disabled_providers")
+        .and_then(Value::as_array)
+        .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(id)));
+    if listed != disabled {
+        bail!("provider enable/disable state could not be verified");
+    }
+    write_config_atomic(&dir, &path, &updated, "provider-toggle")?;
+    Ok((path, true))
+}
+
+/// Remove a provider from the active native config through the validated
+/// editor (both the V2 `providers` and deprecated `provider` maps).
+pub fn remove_native_provider(id: &str) -> Result<bool> {
+    if !valid_name(id) {
+        bail!("invalid provider id");
+    }
+    let dir = opencode_config_dir();
+    let path = native_config_path();
+    let Ok(original) = fs::read_to_string(&path) else {
+        return Ok(false);
+    };
+    let (updated, removed) = remove_provider(&original, id)?;
+    if !removed {
+        return Ok(false);
+    }
+    json5::from_str::<Value>(&updated).context("edited configuration is not valid JSONC")?;
+    let check: Value = json5::from_str(&updated)?;
+    if check.pointer(&format!("/providers/{id}")).is_some()
+        || check.pointer(&format!("/provider/{id}")).is_some()
+    {
+        bail!("removed provider could not be verified");
+    }
+    write_config_atomic(&dir, &path, &updated, "provider-remove")?;
+    Ok(true)
 }
 
 /// Remove a server from the active native config through the validated editor.
@@ -732,5 +1068,208 @@ mod tests {
         let (out2, removed2) = remove_plugin(text, "/p/missing").unwrap();
         assert!(!removed2);
         assert_eq!(out2, text);
+    }
+
+    fn sample_provider() -> Value {
+        json!({
+            "name": "Basalt",
+            "package": "@opencode/ai/providers/openai-compatible",
+            "settings": { "baseURL": "http://127.0.0.1:8080/v1" },
+            "models": { "qwen4": { "name": "qwen4" } }
+        })
+    }
+
+    #[test]
+    fn provider_inserts_when_missing_and_preserves_comments() {
+        let out = upsert_provider(CONFIG, "basalt", &sample_provider(), false).unwrap();
+        assert!(out.contains("// keep this comment"));
+        let parsed: Value = json5::from_str(&out).unwrap();
+        assert_eq!(parsed["model"], "x/y");
+        assert_eq!(
+            parsed["mcp"]["servers"]["existing"]["url"],
+            "https://one.example/mcp"
+        );
+        assert_eq!(
+            parsed["providers"]["basalt"]["settings"]["baseURL"],
+            "http://127.0.0.1:8080/v1"
+        );
+        assert_eq!(
+            parsed["providers"]["basalt"]["models"]["qwen4"]["name"],
+            "qwen4"
+        );
+    }
+
+    #[test]
+    fn provider_inserts_into_existing_map_and_empty_root() {
+        let text = r#"{
+  // providers comment
+  "providers": {
+    "other": { "name": "Other" },
+  },
+}"#;
+        let out = upsert_provider(text, "basalt", &sample_provider(), false).unwrap();
+        assert!(out.contains("// providers comment"));
+        let parsed: Value = json5::from_str(&out).unwrap();
+        assert_eq!(parsed["providers"]["other"]["name"], "Other");
+        assert_eq!(parsed["providers"]["basalt"]["name"], "Basalt");
+
+        let out = upsert_provider("{}", "basalt", &sample_provider(), false).unwrap();
+        let parsed: Value = json5::from_str(&out).unwrap();
+        assert_eq!(parsed["providers"]["basalt"]["name"], "Basalt");
+    }
+
+    #[test]
+    fn provider_duplicate_needs_force_and_replaces_in_place() {
+        let text = r#"{
+  // keep me
+  "providers": {
+    "basalt": { "name": "Old" },
+    "other": { "name": "Other" },
+  },
+}
+"#;
+        assert!(upsert_provider(text, "basalt", &sample_provider(), false).is_err());
+        let out = upsert_provider(text, "basalt", &sample_provider(), true).unwrap();
+        assert!(out.contains("// keep me"));
+        let parsed: Value = json5::from_str(&out).unwrap();
+        assert_eq!(parsed["providers"]["basalt"]["name"], "Basalt");
+        assert_eq!(parsed["providers"]["other"]["name"], "Other");
+        assert_eq!(parsed["providers"].as_object().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn provider_legacy_duplicate_needs_force_and_moves_to_v2() {
+        let text = r#"{
+  // keep legacy comment
+  "provider": {
+    "basalt": { "npm": "@ai-sdk/openai-compatible", "options": { "baseURL": "http://old" } },
+    "other": { "npm": "@ai-sdk/openai-compatible" },
+  },
+  "model": "x/y",
+}"#;
+        assert!(upsert_provider(text, "basalt", &sample_provider(), false).is_err());
+        let out = upsert_provider(text, "basalt", &sample_provider(), true).unwrap();
+        assert!(out.contains("// keep legacy comment"));
+        let parsed: Value = json5::from_str(&out).unwrap();
+        assert!(parsed["provider"].get("basalt").is_none());
+        assert_eq!(
+            parsed["provider"]["other"]["npm"],
+            "@ai-sdk/openai-compatible"
+        );
+        assert_eq!(
+            parsed["providers"]["basalt"]["settings"]["baseURL"],
+            "http://127.0.0.1:8080/v1"
+        );
+        assert_eq!(parsed["model"], "x/y");
+    }
+
+    #[test]
+    fn provider_rejects_bad_ids_and_non_object_maps() {
+        assert!(upsert_provider("{}", "bad id", &sample_provider(), false).is_err());
+        assert!(upsert_provider("{}", "bad/id", &sample_provider(), false).is_err());
+        assert!(upsert_provider("{}", "ok", &json!("nope"), false).is_err());
+        assert!(upsert_provider("{\"providers\": []}", "ok", &sample_provider(), false).is_err());
+        assert!(upsert_provider("{\"provider\": []}", "ok", &sample_provider(), false).is_err());
+    }
+
+    #[test]
+    fn provider_disable_roundtrip_preserves_comments_and_declaration() {
+        let text = r#"{
+  // keep provider comment
+  "model": "x/y",
+  "providers": {
+    "basalt": { "name": "Basalt" },
+  },
+}
+"#;
+        let (disabled, changed) = set_provider_disabled(text, "basalt", true).unwrap();
+        assert!(changed);
+        assert!(disabled.contains("// keep provider comment"));
+        let parsed: Value = json5::from_str(&disabled).unwrap();
+        assert_eq!(parsed["disabled_providers"][0], "basalt");
+        assert_eq!(parsed["providers"]["basalt"]["name"], "Basalt");
+
+        let (same, again) = set_provider_disabled(&disabled, "basalt", true).unwrap();
+        assert!(!again);
+        assert_eq!(same, disabled);
+
+        let (enabled, changed) = set_provider_disabled(&disabled, "basalt", false).unwrap();
+        assert!(changed);
+        assert!(enabled.contains("// keep provider comment"));
+        let parsed: Value = json5::from_str(&enabled).unwrap();
+        assert!(parsed["disabled_providers"].as_array().unwrap().is_empty());
+        assert_eq!(parsed["providers"]["basalt"]["name"], "Basalt");
+
+        let (same, noop) = set_provider_disabled(&enabled, "basalt", false).unwrap();
+        assert!(!noop);
+        assert_eq!(same, enabled);
+        assert!(set_provider_disabled(text, "bad id", true).is_err());
+        assert!(set_provider_disabled("{\"disabled_providers\": 1}", "x", true).is_err());
+    }
+
+    #[test]
+    fn provider_disable_edits_existing_array_and_enabled_allowlist() {
+        let text = r#"{
+  // keep both comments
+  "disabled_providers": ["other"],
+  "enabled_providers": ["other", "basalt"],
+  "providers": {
+    "other": { "name": "Other" },
+    "basalt": { "name": "Basalt" },
+  },
+}
+"#;
+        let (out, changed) = set_provider_disabled(text, "basalt", true).unwrap();
+        assert!(changed);
+        assert!(out.contains("// keep both comments"));
+        let parsed: Value = json5::from_str(&out).unwrap();
+        assert_eq!(parsed["disabled_providers"], json!(["other", "basalt"]));
+        assert_eq!(parsed["enabled_providers"], json!(["other", "basalt"]));
+
+        let (out, changed) = set_provider_disabled(&out, "basalt", false).unwrap();
+        assert!(changed);
+        let parsed: Value = json5::from_str(&out).unwrap();
+        assert_eq!(parsed["disabled_providers"], json!(["other"]));
+        assert_eq!(parsed["enabled_providers"], json!(["other", "basalt"]));
+
+        // Disabling with an allowlist keeps it untouched; disabled wins natively.
+        let (off, changed) = set_provider_disabled(text, "other", true).unwrap();
+        assert!(!changed);
+        assert_eq!(off, text);
+
+        let text_empty = r#"{
+  "enabled_providers": [],
+  "providers": { "basalt": { "name": "Basalt" } },
+}
+"#;
+        let (out, changed) = set_provider_disabled(text_empty, "basalt", false).unwrap();
+        assert!(changed);
+        let parsed: Value = json5::from_str(&out).unwrap();
+        assert_eq!(parsed["enabled_providers"], json!(["basalt"]));
+    }
+
+    #[test]
+    fn provider_remove_cleans_both_maps_and_preserves_comments() {
+        let text = r#"{
+  // keep comment
+  "providers": {
+    "basalt": { "name": "V2" },
+    "other": { "name": "Other" },
+  },
+  "provider": {
+    "basalt": { "name": "Legacy" },
+  },
+}"#;
+        let (out, removed) = remove_provider(text, "basalt").unwrap();
+        assert!(removed);
+        assert!(out.contains("// keep comment"));
+        let parsed: Value = json5::from_str(&out).unwrap();
+        assert!(parsed["providers"].get("basalt").is_none());
+        assert_eq!(parsed["providers"]["other"]["name"], "Other");
+        assert!(parsed["provider"].get("basalt").is_none());
+
+        let (same, removed) = remove_provider(text, "missing").unwrap();
+        assert!(!removed);
+        assert_eq!(same, text);
     }
 }

@@ -2,8 +2,11 @@ use anyhow::{Context, Result};
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::engine::{ArgValueCompleter, CompletionCandidate};
 use ocstudio_core::doctor::{doctor, Level};
-use ocstudio_core::{apply, inventory, ops, plugin, profile, workspace, Inventory, Profile};
+use ocstudio_core::{
+    apply, inventory, ops, plugin, profile, providers, workspace, Inventory, Profile,
+};
 use std::ffi::OsStr;
+use std::io::Read;
 use std::path::PathBuf;
 
 fn candidates<I>(values: I, current: &OsStr) -> Vec<CompletionCandidate>
@@ -72,12 +75,86 @@ fn complete_models(current: &OsStr) -> Vec<CompletionCandidate> {
         .models
         .into_iter()
         .chain(ocstudio_core::models::load_cache().models)
+        .chain(providers::configured_model_refs())
     {
         if model.starts_with(current.as_ref()) && seen.insert(model.clone()) {
             out.push(CompletionCandidate::new(model));
         }
     }
     out
+}
+
+fn complete_providers(current: &OsStr) -> Vec<CompletionCandidate> {
+    candidates(
+        providers::list_providers()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| p.id),
+        current,
+    )
+}
+
+fn read_stdin_token() -> Result<String> {
+    let mut text = String::new();
+    std::io::stdin()
+        .read_to_string(&mut text)
+        .context("read transient API token from stdin")?;
+    let token = text.trim();
+    anyhow::ensure!(
+        !token.is_empty(),
+        "--api-key-stdin: no token was provided on stdin"
+    );
+    Ok(token.to_string())
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum ProviderKindArg {
+    Openai,
+    Anthropic,
+}
+
+impl ProviderKindArg {
+    fn api_kind(self) -> providers::ApiKind {
+        match self {
+            Self::Openai => providers::ApiKind::OpenAi,
+            Self::Anthropic => providers::ApiKind::Anthropic,
+        }
+    }
+}
+
+fn filter_probe_models(
+    models: &mut Vec<providers::ModelInfo>,
+    wanted: &[String],
+    source: &str,
+) -> Result<()> {
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    let available = models
+        .iter()
+        .map(|m| m.id.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut chosen: Vec<providers::ModelInfo> = Vec::new();
+    for wanted in wanted {
+        let wanted = wanted.trim();
+        let found = models.iter().find(|m| m.id == wanted).with_context(|| {
+            format!("model '{wanted}' was not reported by {source} (available: {available})")
+        })?;
+        if !chosen.iter().any(|m| m.id == found.id) {
+            chosen.push(found.clone());
+        }
+    }
+    *models = chosen;
+    Ok(())
+}
+
+fn merge_configured_provider_models(list: &mut Vec<String>) {
+    for reference in providers::configured_model_refs() {
+        if !list.contains(&reference) {
+            list.push(reference);
+        }
+    }
 }
 
 #[derive(Parser)]
@@ -189,6 +266,11 @@ enum Cmd {
         refresh: bool,
         #[arg(long)]
         json: bool,
+    },
+    /// Probe and onboard OpenAI- or Anthropic-compatible model providers.
+    Provider {
+        #[command(subcommand)]
+        cmd: ProviderCmd,
     },
     /// Manage profiles (sets of skills + MCP servers).
     Profile {
@@ -410,6 +492,113 @@ enum LibraryCmd {
     },
 }
 
+#[derive(Subcommand)]
+enum ProviderCmd {
+    /// Probe an OpenAI- or Anthropic-compatible endpoint's model list.
+    Probe {
+        /// Base URL or model-list URL (for example http://127.0.0.1:8080/v1).
+        url: String,
+        /// Wire protocol of the endpoint.
+        #[arg(long, value_enum, default_value = "openai")]
+        kind: ProviderKindArg,
+        /// Environment variable holding the API token for the probe.
+        #[arg(long, value_name = "VAR")]
+        api_key_env: Option<String>,
+        /// Read a one-time API token from stdin (never stored or passed in argv).
+        #[arg(long)]
+        api_key_stdin: bool,
+        /// Limit to these model IDs (repeatable).
+        #[arg(long = "model", action = clap::ArgAction::Append)]
+        model: Vec<String>,
+        /// Send one tiny completion/message request to the first selected model.
+        #[arg(long)]
+        test: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Probe a provider and add it to the native config.
+    Add {
+        /// Provider id: letters, digits, '-' or '_'.
+        id: String,
+        /// Base URL or model-list URL (for example http://127.0.0.1:8080/v1).
+        #[arg(long)]
+        url: String,
+        /// Display name (defaults to the provider id).
+        #[arg(long)]
+        name: Option<String>,
+        /// Wire protocol of the endpoint.
+        #[arg(long, value_enum, default_value = "openai")]
+        kind: ProviderKindArg,
+        /// Environment variable holding the API token; stored as {env:VAR}.
+        #[arg(long, value_name = "VAR")]
+        api_key_env: Option<String>,
+        /// Read a one-time API token from stdin for probing/testing (never stored).
+        #[arg(long)]
+        api_key_stdin: bool,
+        /// Limit to these model IDs (repeatable). Defaults to all probed models.
+        #[arg(long = "model", action = clap::ArgAction::Append)]
+        model: Vec<String>,
+        /// Skip probing; requires --model IDs and writes them directly.
+        #[arg(long)]
+        no_probe: bool,
+        /// Send one tiny completion/message request to the first selected model
+        /// before writing the provider.
+        #[arg(long)]
+        test: bool,
+        /// Replace an existing provider with the same id.
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Test a configured provider with one tiny completion/message request.
+    Test {
+        #[arg(add = ArgValueCompleter::new(complete_providers))]
+        id: String,
+        /// Model to test (defaults to the provider's first declared model).
+        #[arg(long)]
+        model: Option<String>,
+        /// Override the environment variable holding the API token for this test only.
+        #[arg(long, value_name = "VAR")]
+        api_key_env: Option<String>,
+        /// Read a one-time API token from stdin (never stored).
+        #[arg(long)]
+        api_key_stdin: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List providers in the active native config.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Probe common local model servers (Basalt, Ollama, LM Studio, vLLM).
+    Discover {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Enable a declared provider without editing its definition.
+    Enable {
+        #[arg(add = ArgValueCompleter::new(complete_providers))]
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Disable a declared provider without deleting its definition.
+    Disable {
+        #[arg(add = ArgValueCompleter::new(complete_providers))]
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a provider from the active native config.
+    Remove {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum Scope {
     Global,
@@ -505,6 +694,92 @@ struct SetArgs {
     /// Deny every subagent (the default for new profiles).
     #[arg(long, conflicts_with = "subagent")]
     deny_all_subagents: bool,
+}
+
+fn print_probe(probe: &providers::ProbeResult) {
+    println!("kind:       {}", probe.kind.label());
+    println!("base URL:   {}", probe.base_url);
+    println!("models URL: {}", probe.models_url);
+    println!("models ({}):", probe.models.len());
+    for model in &probe.models {
+        let mut details = Vec::new();
+        if let Some(context) = model.context {
+            details.push(format!("context={context}"));
+        }
+        if let Some(output) = model.output {
+            details.push(format!("output={output}"));
+        }
+        if !model.input_modalities.is_empty() {
+            details.push(format!("input={}", model.input_modalities.join(",")));
+        }
+        if !model.output_modalities.is_empty() {
+            details.push(format!("output={}", model.output_modalities.join(",")));
+        }
+        if model.reasoning_supported == Some(true) {
+            if model.reasoning_efforts.is_empty() {
+                details.push("reasoning=yes".to_string());
+            } else {
+                details.push(format!("reasoning={}", model.reasoning_efforts.join(",")));
+            }
+        }
+        if let Some(tools) = model.tools {
+            details.push(format!("tools={tools}"));
+        }
+        if let Some(owner) = &model.owned_by {
+            details.push(format!("owned_by={owner}"));
+        }
+        if details.is_empty() {
+            println!("  {}", model.id);
+        } else {
+            println!("  {:<28} {}", model.id, details.join("  "));
+        }
+    }
+    if let Some(test) = &probe.test {
+        print_test(test);
+    }
+}
+
+fn print_test(test: &providers::EndpointTest) {
+    if test.ok {
+        println!(
+            "test: OK  {}  {}  {}ms  {}",
+            test.model,
+            test.url,
+            test.elapsed_ms,
+            test.text.trim()
+        );
+    } else {
+        println!(
+            "test: FAILED  {}  {}  HTTP {}  {}",
+            test.model,
+            test.url,
+            test.status,
+            test.error.trim()
+        );
+    }
+}
+
+fn toggle_provider(id: &str, enabled: bool, json: bool) -> Result<()> {
+    let result = providers::set_enabled(id, enabled)?;
+    if result.changed {
+        let _ = ops::detect_models_cached();
+    }
+    if json {
+        println!("{}", serde_json::to_string_pretty(&result)?);
+    } else if result.changed {
+        println!(
+            "{} provider {}",
+            if enabled { "enabled" } else { "disabled" },
+            result.id
+        );
+    } else {
+        println!(
+            "provider {} is already {}",
+            result.id,
+            if enabled { "enabled" } else { "disabled" }
+        );
+    }
+    Ok(())
 }
 
 fn inv(cwd: Option<PathBuf>) -> Result<Inventory> {
@@ -940,6 +1215,8 @@ fn run() -> Result<()> {
             };
             if list.is_empty() {
                 list = ops::detect_models_cached();
+            } else {
+                merge_configured_provider_models(&mut list);
             }
             if json {
                 println!("{}", serde_json::to_string_pretty(&list)?);
@@ -949,6 +1226,227 @@ fn run() -> Result<()> {
                 }
             }
         }
+        Cmd::Provider { cmd } => match cmd {
+            ProviderCmd::Probe {
+                url,
+                kind,
+                api_key_env,
+                api_key_stdin,
+                model,
+                test,
+                json,
+            } => {
+                let kind = kind.api_kind();
+                let token = if api_key_stdin {
+                    Some(read_stdin_token()?)
+                } else {
+                    None
+                };
+                let mut probe = providers::probe_endpoint_with(
+                    &url,
+                    kind,
+                    api_key_env.as_deref(),
+                    token.as_deref(),
+                )?;
+                filter_probe_models(&mut probe.models, &model, &probe.models_url)?;
+                if test {
+                    let first = probe.models.first().context(
+                        "no probed model available to test; pass --model or configure one",
+                    )?;
+                    let result = providers::test_endpoint(
+                        kind,
+                        &probe.base_url,
+                        &first.id,
+                        api_key_env.as_deref(),
+                        token.as_deref(),
+                    )?;
+                    let ok = result.ok;
+                    let error = result.error.clone();
+                    probe.test = Some(result);
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&probe)?);
+                    } else {
+                        print_probe(&probe);
+                    }
+                    anyhow::ensure!(ok, "connection test failed: {error}");
+                } else if json {
+                    println!("{}", serde_json::to_string_pretty(&probe)?);
+                } else {
+                    print_probe(&probe);
+                }
+            }
+            ProviderCmd::Add {
+                id,
+                url,
+                name,
+                kind,
+                api_key_env,
+                api_key_stdin,
+                model,
+                no_probe,
+                test,
+                force,
+                json,
+            } => {
+                let token = if api_key_stdin {
+                    Some(read_stdin_token()?)
+                } else {
+                    None
+                };
+                let options = providers::OnboardOptions {
+                    id: &id,
+                    name: name.as_deref(),
+                    url: &url,
+                    kind: kind.api_kind(),
+                    api_key_env: api_key_env.as_deref(),
+                    api_key: token.as_deref(),
+                    model_filter: &model,
+                    no_probe,
+                    force,
+                    test,
+                };
+                let result = providers::onboard(&options)?;
+                let refreshed = ops::detect_models_cached();
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                } else {
+                    println!("added provider {} to {}", result.id, result.path.display());
+                    println!("  kind: {}", result.kind.label());
+                    println!("  base URL: {}", result.base_url);
+                    println!("  models: {}", result.models.join(", "));
+                    if let Some(env) = &result.api_key_env {
+                        println!("  credentials: {{env:{env}}}");
+                    }
+                    if let Some(test) = &result.test {
+                        print_test(test);
+                    }
+                    if let Some(first) = result.models.first() {
+                        println!("  try: ocstudio-cli test-model {}/{}", result.id, first);
+                        println!("  or:  ocstudio-cli provider test {}", result.id);
+                    }
+                    if refreshed
+                        .iter()
+                        .any(|m| m.starts_with(&format!("{}/", result.id)))
+                    {
+                        println!("  model catalog refreshed ({} models)", refreshed.len());
+                    } else {
+                        println!(
+                            "  run 'ocstudio-cli models --refresh' after restarting OpenCode if the provider does not appear yet"
+                        );
+                    }
+                }
+            }
+            ProviderCmd::Test {
+                id,
+                model,
+                api_key_env,
+                api_key_stdin,
+                json,
+            } => {
+                let token = if api_key_stdin {
+                    Some(read_stdin_token()?)
+                } else {
+                    None
+                };
+                let result = providers::test_configured(
+                    &id,
+                    model.as_deref(),
+                    api_key_env.as_deref(),
+                    token.as_deref(),
+                )?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                } else {
+                    print_test(&result);
+                }
+                anyhow::ensure!(
+                    result.ok,
+                    "connection test failed for {id}: {}",
+                    result.error
+                );
+            }
+            ProviderCmd::List { json } => {
+                let providers = providers::list_providers()?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&providers)?);
+                } else if providers.is_empty() {
+                    println!(
+                        "no providers configured in {}",
+                        ocstudio_core::config_edit::native_config_path().display()
+                    );
+                } else {
+                    for p in providers {
+                        let mut line = format!(
+                            "{:<18} {:<9} [{}] {}",
+                            p.id,
+                            p.kind.as_str(),
+                            p.block,
+                            p.name.as_deref().unwrap_or("-")
+                        );
+                        if let Some(base) = &p.base_url {
+                            line.push_str(&format!("  {base}"));
+                        }
+                        if !p.models.is_empty() {
+                            line.push_str(&format!("  models={}", p.models.join(",")));
+                        }
+                        if let Some(env) = &p.api_key_env {
+                            line.push_str(&format!("  key={{env:{env}}}"));
+                        }
+                        if p.disabled {
+                            line.push_str("  disabled");
+                        }
+                        println!("{line}");
+                    }
+                }
+            }
+            ProviderCmd::Discover { json } => {
+                let found = providers::discover_local();
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&found)?);
+                } else if found.is_empty() {
+                    println!(
+                        "no local model server answered (tried {})",
+                        providers::LOCAL_PRESETS
+                            .iter()
+                            .map(|preset| format!("{} {}", preset.label, preset.url))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                } else {
+                    for (index, probe) in found.iter().enumerate() {
+                        if index > 0 {
+                            println!();
+                        }
+                        print_probe(probe);
+                    }
+                }
+            }
+            ProviderCmd::Enable { id, json } => {
+                toggle_provider(&id, true, json)?;
+            }
+            ProviderCmd::Disable { id, json } => {
+                toggle_provider(&id, false, json)?;
+            }
+            ProviderCmd::Remove { id, json } => {
+                let removed = providers::remove_provider(&id)?;
+                if removed {
+                    let _ = ops::detect_models_cached();
+                }
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "id": id,
+                            "removed": removed,
+                        }))?
+                    );
+                } else if removed {
+                    println!("removed provider {id}");
+                } else {
+                    println!("no provider named {id}");
+                }
+            }
+        },
         Cmd::Profile { cmd } => match cmd {
             ProfileCmd::List { json } => {
                 let profiles = profile::list_profiles()?;
@@ -1029,20 +1527,18 @@ fn run() -> Result<()> {
                         let model = a.model.as_deref().or(p.model.as_deref()).context(
                             "--window auto needs a model; pass --model or set one first",
                         )?;
-                        let native = i
+                        let context = i
                             .native_models
                             .iter()
                             .find(|item| item.matches(model))
-                            .with_context(|| {
-                                format!(
-                                    "no native model metadata for {model}; run `ocstudio-cli scan --native` with the provider configured, or pass --window N"
-                                )
-                            })?;
-                        anyhow::ensure!(
-                            native.context > 0,
-                            "native model metadata for {model} has no context window"
-                        );
-                        Some(native.context)
+                            .map(|native| native.context)
+                            .filter(|context| *context > 0)
+                            .or_else(|| providers::configured_model_context(model));
+                        Some(context.with_context(|| {
+                            format!(
+                                "no native model metadata or declared provider context for {model}; run `ocstudio-cli scan --native` with the provider configured, or pass --window N"
+                            )
+                        })?)
                     }
                     Some(value) => {
                         let value: usize = value.parse().with_context(|| {
@@ -1518,6 +2014,25 @@ fn print_scan(i: &Inventory) {
             i.native_tools.len(),
             native_namespaces
         );
+    }
+    if !i.providers.is_empty() {
+        println!(
+            "custom providers: {} ({} models declared)",
+            i.providers.len(),
+            i.providers.iter().map(|p| p.models.len()).sum::<usize>()
+        );
+        for provider in &i.providers {
+            let mut line = format!(
+                "  {} [{}] {}",
+                provider.id,
+                provider.kind.as_str(),
+                provider.base_url.as_deref().unwrap_or("-")
+            );
+            if !provider.models.is_empty() {
+                line.push_str(&format!("  models={}", provider.models.join(",")));
+            }
+            println!("{line}");
+        }
     }
     println!(
         "instructions: ~{} tokens ({} files)",

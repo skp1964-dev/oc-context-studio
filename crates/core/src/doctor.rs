@@ -258,6 +258,7 @@ mod tests {
         Inventory {
             skills: vec![],
             servers,
+            providers: Vec::new(),
             policies: vec![],
             native_tools: vec![],
             native_models: vec![],

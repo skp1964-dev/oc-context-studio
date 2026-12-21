@@ -419,6 +419,7 @@ mod tests {
                     config: serde_json::json!({}),
                 },
             ],
+            providers: Vec::new(),
             policies: vec![],
             native_tools: vec![],
             native_models: vec![],
@@ -473,6 +474,7 @@ mod tests {
         Inventory {
             skills,
             servers: vec![],
+            providers: Vec::new(),
             policies: vec![],
             native_tools: vec![],
             native_models: vec![],
@@ -571,6 +573,7 @@ mod tests {
         let inv = Inventory {
             skills: vec![embedded, mcp, other],
             servers: vec![server("team", false), server("other", true)],
+            providers: Vec::new(),
             policies: vec![],
             native_tools: vec![],
             native_models: vec![],

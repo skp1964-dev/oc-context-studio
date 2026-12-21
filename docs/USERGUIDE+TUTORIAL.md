@@ -374,12 +374,18 @@ ocstudio --profile work --tab mcp
 - **Top bar** — profile picker, New/Clone/Delete, Refresh, Save, Apply, Revert,
   Launch…, Dir…; name, model and context window (32k/128k/200k/1M presets). Every
   control has a tooltip. **Dir…** sets the profile launch directory; the
-  Launch… dialog uses the selected project or session directory.
+  Launch… dialog uses the selected project or session directory. **Providers**
+  switches to the global provider tab (scan localhost, probe, test, add, edit,
+  remove).
 - **Left panel** — profiles with skill/server counts; inventory summary.
 - **Skills tab** — checkbox per skill, exact cost, source root, `denied globally`
   tag, filter, All/None.
 - **MCP servers tab** — checkbox per server, measured or estimated cost,
   **Measure enabled** / **Measure all**, spinner while probing.
+- **Providers tab** — global list of configured providers with model buttons,
+  Test/Edit/Remove; **Scan localhost** probes Basalt (:8080), Ollama (:11434),
+  LM Studio (:1234) and vLLM (:8000); quick-add presets and an add/edit form.
+  It works without selecting a profile.
 
 ![MCP tab with measured costs](screenshot-mcp.png)
 
@@ -431,7 +437,8 @@ The model field is an editable dropdown, not a plain text box:
    launched or selected** in OC Context Studio;
 3. a separator follows, then the models detected from
    `opencode models` — the providers and accounts the installed OpenCode can
-   actually reach;
+   actually reach — plus any models declared by custom providers in the active
+   config;
 4. a `refresh` action re-runs detection; the list is also refreshed in the
    background at startup and cached in `~/.config/ocstudio/models.json`.
 
@@ -472,6 +479,81 @@ ocstudio-cli test-model console-deepseek/deepseek-flash
 ```
 
 ![Model connection test](screenshot-test-connection.png)
+
+### Custom model providers
+
+The **Providers** tab and `ocstudio-cli provider` probe, test and declare
+arbitrary **OpenAI-compatible** or **Anthropic-compatible** endpoints (for
+example a local Basalt server or a gateway) in the active native OpenCode
+config. The tab is global: it works without selecting a profile and lists every
+provider written to the active config.
+
+For a local ad-hoc server:
+
+1. Start the server yourself (OC Context Studio does not supervise it).
+2. Open **Providers** and click **Scan localhost**, or pick a quick-add preset
+   (Basalt, Ollama, LM Studio, vLLM). A custom URL is also accepted.
+3. Review the probed models and click **Add provider**.
+4. Click a `provider/model` button to put it in the current profile, or
+   **Test** / **Edit** / **Remove** it later.
+
+Probe, test, add, edit and remove work the same way as the CLI:
+
+- **Probe** fetches the model list with `curl`. A root URL tries `/v1/models`
+  then `/models`; a path base URL tries `<base>/models`, then `/v1/models`.
+  An `/models` URL is used as-is. Model metadata (name, context/output
+  limits, modalities, reasoning efforts, tools) is parsed when present.
+- **Add** writes a V2 `providers.<id>` entry through the comment-preserving,
+  validated, backed-up config editor, using
+  `@opencode/ai/providers/openai-compatible` or
+  `@opencode/ai/providers/anthropic-compatible` with `settings.baseURL` and
+  explicit model metadata.
+- **Test** sends one tiny completion (`POST /chat/completions`, or
+  `POST /messages` with `x-api-key` and `anthropic-version` headers) and
+  reports status, latency and reply/error.
+- **List / Remove** show the kind, package block, base URL, models and
+  credential reference, or remove an entry (backed up first).
+
+Credentials are stored only as `{env:VAR}` references. A literal token can be
+supplied for one probe/test via `--api-key-stdin` (the GUI's one-time field);
+it stays in memory, is passed to `curl` through stdin config rather than
+argv, and is never written. `provider add` refuses a literal token without
+`--api-key-env VAR`.
+
+```sh
+# probe a no-auth local OpenAI-compatible endpoint and test the first model
+ocstudio-cli provider probe http://127.0.0.1:8080/v1 --test
+
+# declare it, storing only an env reference
+ocstudio-cli provider add basalt --url http://127.0.0.1:8080/v1 \
+  --api-key-env BASALT_API_KEY --test
+
+# Anthropic-compatible endpoint; read the one-time token from stdin
+printf '%s\n' "$ANTHROPIC_API_KEY" | ocstudio-cli provider add claude-local \
+  --url http://127.0.0.1:9000/v1 --kind anthropic \
+  --api-key-env ANTHROPIC_API_KEY --api-key-stdin --test
+
+# test a configured provider (uses the declared env reference)
+ocstudio-cli provider test basalt
+ocstudio-cli provider test claude-local --model claude-local
+
+# no /models endpoint: declare models manually
+ocstudio-cli provider add manual --url http://127.0.0.1:9000/v1 \
+  --kind anthropic --no-probe --model claude-local
+
+ocstudio-cli provider list
+ocstudio-cli provider remove basalt
+
+# probe common localhost servers (Basalt, Ollama, LM Studio, vLLM)
+ocstudio-cli provider discover
+ocstudio-cli provider discover --json
+```
+
+Probe/test failures exit non-zero and report the HTTP status without echoing the
+token. A slow local model that cold-starts may take up to 90 seconds to answer
+a test. Added/removed providers are immediately included in `scan`, `models`
+and completion candidates; declared `limit.context` values also feed
+`profile set PROFILE --window auto`.
 
 The budget bar turns amber above 55% and red above 80%. The GUI runs measurement
 on a background thread, so costs update while it works.
@@ -766,6 +848,15 @@ ocstudio-cli mcp list
 ocstudio-cli mcp remove NAME [--force]
 ocstudio-cli library project [--force] [--json]
 ocstudio-cli test-model <provider/model>
+ocstudio-cli provider probe URL [--kind openai|anthropic] [--api-key-env VAR] [--api-key-stdin]
+                               [--model ID]... [--test] [--json]
+ocstudio-cli provider add ID --url URL [--name NAME] [--kind openai|anthropic]
+                            [--api-key-env VAR] [--api-key-stdin] [--model ID]...
+                            [--no-probe] [--test] [--force] [--json]
+ocstudio-cli provider test ID [--model ID] [--api-key-env VAR] [--api-key-stdin] [--json]
+ocstudio-cli provider list [--json]
+ocstudio-cli provider discover [--json]
+ocstudio-cli provider remove ID [--json]
 ocstudio-cli measure [--all] [--server NAME]... [--timeout SECS] [--json] [--cwd DIR]
 ocstudio-cli budget PROFILE [--json] [--cwd DIR]
 ocstudio-cli compare PROFILE [--session ID] [--json] [--cwd DIR]
@@ -892,7 +983,7 @@ the legacy isolated runtime + `--standalone` escape hatch.
 | `~/.config/ocstudio/library/mcp.json` | legacy pre-P1 MCP servers awaiting `library project` (not loaded) |
 | `~/.config/ocstudio/library/backups/` | backups made by `library project` |
 | `~/.config/opencode/skills/<id>/` | skills installed by onboarding (native root) |
-| `~/.config/opencode/opencode.jsonc` | native MCP config, edited only by explicit onboarding/enable/disable/remove/export/project |
+| `~/.config/opencode/opencode.jsonc` | native config: MCP servers and custom `providers`, edited only by explicit onboarding/enable/disable/remove/export/project/provider add-remove |
 | `~/.config/ocstudio/runtime/<name>/` | generated isolated config for launches |
 | `~/.config/opencode/agents/ocstudio-*.md` | generated native profile agents |
 | `~/.local/share/applications/ocstudio.desktop` | menu entry |
@@ -978,7 +1069,9 @@ skills/tools with permissions.
 
 **Do profiles share credentials and sessions?**
 Yes. `OPENCODE_CONFIG_DIR` changes configuration discovery, not the data
-directory. Profiles are context choices, not accounts.
+directory. Profiles are context choices, not accounts. Custom providers store
+only `{env:VAR}` references; export the variables in the environment OpenCode
+runs in (and in your shell for `provider test`).
 
 **Why not edit descriptions automatically?**
 Descriptions carry the trigger phrases that make skill selection work. The app

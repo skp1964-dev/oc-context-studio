@@ -11,6 +11,7 @@ pub mod models;
 pub mod ops;
 pub mod plugin;
 pub mod profile;
+pub mod providers;
 pub mod workspace;
 
 pub use compare::Comparison;
