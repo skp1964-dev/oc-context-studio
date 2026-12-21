@@ -61,10 +61,6 @@ and the completion follows automatically.
 # binary package (needs a Rust toolchain; -d skips the apt rustc/cargo check)
 dpkg-buildpackage -us -uc -b -d
 
-# Makefile shortcuts: build, or build and reinstall/upgrade the local package
-make deb-pkg
-make deb-install
-
 # source package
 dpkg-buildpackage -us -uc -S -d
 ```
@@ -75,14 +71,60 @@ If `cargo` and `rustc` are installed as distribution packages, drop `-d`.
 The `-d` is only needed when the toolchain comes from rustup, because
 `dpkg-checkbuilddeps` would otherwise reject the (older) archive versions.
 
-Install the result:
-
-```sh
-sudo apt install ./oc-context-studio_0.1.0_amd64.deb
-```
-
 The package is `Architecture: any`. CI publishes `amd64`; building the same
 tree on arm64 produces an arm64 package.
+
+### Build, verify, install with mise or make
+
+Both front ends call the same commands; mise adds task dependencies, the
+Makefile adds the equivalent `deb-*` targets (and is the only path that needs
+no mise).
+
+| Goal | mise | make |
+|---|---|---|
+| Build the `.deb` | `mise run package` | `make deb-pkg` |
+| Clean, then build from scratch | `mise run rebuild-deb` | `make deb-rebuild` |
+| Inspect + smoke-test the `.deb` (no install, no sudo) | `mise run verify-deb` | — |
+| Install (build, verify, `apt install`) | `mise run install-deb` | `make deb-install` |
+| Clean rebuild, verify, `apt install --reinstall` | `mise run reinstall-deb` | `make deb-reinstall` |
+| Install an already-built package only | — | `make deb-apt-install [REINSTALL=1]` |
+| Remove the package (config/profiles kept) | `mise run uninstall-deb` | `make deb-uninstall` |
+| Remove Debian build products for this version | `mise run clean-deb` | `make deb-clean` |
+| Source install into `~/.local` | `mise run install-local` | `make install install-desktop` |
+| Remove the source install | `mise run uninstall-local` | `make uninstall` |
+
+Dependency chain (a task runs everything to its left first):
+
+```
+install (cargo fetch) ─ package ─┬─ install-deb      = package → verify-deb → apt install
+                                 └─ rebuild-deb      = clean-deb → package
+                                       └─ reinstall-deb = rebuild-deb → verify-deb → apt install --reinstall
+build-release ─ install-local          build-release ─ plugin-contract
+```
+
+Notes:
+
+- `package` no longer builds a debug tree first; `dpkg-buildpackage` builds
+  release itself.
+- `clean-deb` runs `debian/rules clean`, which also does `cargo clean`
+  (several GiB for this workspace), so `rebuild-deb`/`reinstall-deb` are cold
+  builds. Use `package`/`install-deb` for incremental ones.
+- `verify-deb` extracts the package to a temporary directory, prints the
+  metadata and file list, validates the desktop entry, runs `lintian` when
+  installed and smoke-tests the packaged CLI with `OCSTUDIO_HOME` and
+  `OPENCODE_CONFIG_DIR` pointing at a temporary directory. It never touches
+  real profiles or the OpenCode config.
+- The `apt` steps need `sudo`; nothing runs it implicitly except the
+  `install-deb`, `reinstall-deb` and `uninstall-deb` tasks (and their make
+  equivalents).
+- `PREFIX`, `PLUGIN_DIR`, `DESKTOP_DIR`, `ICON_DIR` and `BASH_COMPLETION_DIR`
+  redirect `install-local`/`uninstall-local` (useful for a test install into
+  a temporary directory). Do not override `HOME`: the mise `cargo` shim then
+  cannot find its trusted config.
+- `plugin-pack` (`npm pack --dry-run`) lists what the npm package publishes,
+  and `plugin-contract` runs `scripts/plugin-contract.sh` against
+  `OPENCODE_BIN` (default `/usr/share/opencode-dev/opencode-cli`, tag
+  `OPENCODE_TAG`, default `dev-1500`).
 
 ## CI (`.github/workflows/ci.yml`)
 
@@ -186,15 +228,97 @@ publishes carry no provenance (that needs CI/OIDC).
 
 ## Versioning
 
-Three files must agree with the tag (and with each other):
+One version, **five locations**, plus the `v*` tag. The Release workflow checks
+the first three against the tag; `scripts/release.sh` keeps all five in sync:
 
-- `Cargo.toml` → `[workspace.package] version`
-- `debian/changelog` → `oc-context-studio (<version>) unstable; urgency=medium`
-- `plugins/ocstudio/package.json` → the npm plugin package version
-- `plugins/ocstudio/gui/plugin.toml` → the Desktop GUI part version (tracks
-  the package; CI does not check it)
+| Location | Field | Checked by CI |
+|---|---|---|
+| `Cargo.toml` | `[workspace.package] version` | yes |
+| `debian/changelog` | top entry `oc-context-studio (<version>) unstable; urgency=medium` | yes |
+| `plugins/ocstudio/package.json` | npm plugin package version | yes |
+| `plugins/ocstudio/gui/plugin.toml` | Desktop GUI part version (tracks the package) | no |
+| `Cargo.lock` | `ocstudio-cli`, `ocstudio-core`, `ocstudio-gui` entries | no (`--locked` builds fail if stale) |
 
-Release procedure:
+### Scripted lifecycle (`scripts/release.sh`)
+
+`scripts/release.sh` is the single implementation behind the `mise` tasks and
+`make` targets below. It keeps **all five** version locations in sync
+(`Cargo.toml`, `Cargo.lock`, `debian/changelog`, `package.json`,
+`gui/plugin.toml`), refuses to act on a dirty tree, the wrong branch, or a branch
+behind the remote, and supports `--dry-run`. It never creates tags in CI and
+never pushes unless the command says so.
+
+| Goal | mise | make |
+|---|---|---|
+| Show versions/tags | `mise run version` | `make version` |
+| Check consistency | `mise run version-check` | `make version-check [TAG=vX.Y.Z]` |
+| Bump | `mise run bump-patch -- -m "msg"` (also `bump-minor`, `bump-major`, `bump-revision`, `bump -- X.Y.Z`) | `make bump-patch MSG="msg"` / `make bump BUMP=minor MSG=...` |
+| Local CI gate | `mise run release-check` | `make release-check` |
+| Build + verify `.deb` | `mise run release-prepare` | `make deb-pkg` |
+| Tag current version | `mise run tag` | `make tag` |
+| Other tags | `mise run tags`, `tag-name -- NAME`, `untag -- NAME --remote`, `retag` | `make tags`, `tag-name NAME=`, `untag NAME= REMOTE=1`, `retag` |
+| Push branch + tag (starts Release) | `mise run release-push` | `make release-push` |
+| Bump + commit + tag + push | `mise run release -- patch -m "msg"` | `make release BUMP=patch MSG="msg"` |
+| Re-run Release for an existing tag | `mise run release-dispatch -- v0.2.0` | `make release-dispatch TAG=v0.2.0` |
+| Follow / inspect runs | `mise run release-watch`, `ci-watch`, `release-status` | `make release-watch`, `ci-watch`, `release-status` |
+| Run CI / npm publish workflows | `mise run ci-run`, `publish-npm` | `make ci-run`, `publish-npm` |
+
+`revision` is an alias of `patch`: the native Debian package carries no `-N`
+revision, so the version is always `X.Y.Z` (pre-release suffixes are rejected
+because `0.2.0-rc1` and `0.2.0~rc1` would disagree between tag and changelog).
+Preview any step with `--dry-run` (`DRY=1` for make); skip prompts with
+`--yes` (`YES=1`). `mise run release -- --no-push ...` stops after the local
+commit and tag so you can inspect it before `release-push`.
+
+#### What the script checks
+
+| Command | Refuses when |
+|---|---|
+| `bump` | the version files already disagree, the new version is not greater, `vX.Y.Z` already exists locally, or the argument is not `X.Y.Z`/a kind |
+| `tag` | the tree is dirty, versions disagree, or the tag exists (use `retag --force`) |
+| `tag-name` | the name looks like a version tag (`v<digit>...`) |
+| `push` | the tree is dirty, not on `main`, `main` is behind `origin/main`, the tag is missing or the versions disagree with the tag |
+| `release` | the tree is dirty, not on `main`, versions disagree, or no `-m` message was given |
+| `dispatch` | the tag is not on `origin` (the workflow never creates tags) |
+| `retag` | `--force` is missing; it only moves the tag locally and prints the `git push --force-with-lease` command |
+
+`bump` writes a `debian/changelog` entry (one `*` bullet per `-m`; the
+maintainer line is copied from the previous entry), rewrites the three
+workspace entries in `Cargo.lock` without network access, and finishes by
+running `cargo metadata --locked --offline` and `check`. The branch and remote
+default to `main`/`origin` (`RELEASE_BRANCH`, `RELEASE_REMOTE`). Options may
+come before or after the command.
+
+`release` is mise's `release-check` (fmt, clippy `-D warnings`, tests) **plus**
+the script's own preflight: `mise run release` and `make release` run the gate
+first, calling `scripts/release.sh release` directly skips it.
+
+#### Workflow map
+
+| Workflow | Trigger | What it does | Start it by hand |
+|---|---|---|---|
+| CI `ci.yml` | push to `main`, pull request, manual | fmt, clippy, tests, release build, CLI/GUI smoke, builds the `.deb` artifact | `mise run ci-run` / `make ci-run`; follow with `ci-watch` |
+| Release `release.yml` | push of a `v*` tag, manual with an existing tag | verifies tag = Cargo = changelog = `package.json`, builds binaries, tarball, `.deb`, source package, checksums, creates/updates the GitHub release, publishes the npm package | `mise run release-push` (pushes the tag) or `mise run release-dispatch -- vX.Y.Z` |
+| Publish npm `publish-npm.yml` | manual only | publishes `ocstudio-plugin` from a branch (pre-releases, retries); already-published versions are skipped | `mise run publish-npm` |
+
+`release-watch` follows the latest Release run, `release-status` lists recent
+CI and Release runs and shows whether `vX.Y.Z` is published as a GitHub release
+(with its asset count). All of these need `gh` authenticated (`gh auth login`).
+
+#### Recovering from a failed release
+
+| Situation | Action |
+|---|---|
+| The run failed for an environment reason (secret, registry hiccup, runner) and the tag is correct | fix the cause, then `mise run release-dispatch -- vX.Y.Z`. The GitHub-release step is idempotent and the npm step skips versions already published. |
+| The tree at the tag needs a fix and the version was **never published to npm** | commit the fix, `mise run retag` (moves the tag locally), then `git push origin :refs/tags/vX.Y.Z && git push origin vX.Y.Z` so the push re-triggers the workflow (see *Manual release*). |
+| The version is already on npm | never move the tag. Bump (`bump-patch`) and release the next version; npm versions are immutable. |
+| A tag was pushed by mistake | `mise run untag -- vX.Y.Z --remote` removes the tag locally and from `origin`; delete the GitHub release separately with `gh release delete vX.Y.Z`. |
+| `version-check` reports a mismatch | run `mise run version` to see each file, then `bump` (all files) or edit the odd file back; `Cargo.lock` is rewritten by `bump`, or by `cargo build` after editing `Cargo.toml`. |
+| `release`/`push` says the branch is behind `origin` | `git pull --ff-only`, re-run the gate, retry. |
+
+Manual equivalent of the scripted release:
+
+Release procedure (by hand):
 
 ```sh
 # 1. bump

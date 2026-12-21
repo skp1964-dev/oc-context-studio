@@ -64,28 +64,191 @@ depends = ["install"]
 
 [tasks.package]
 run = "dpkg-buildpackage -us -uc -b -d"
-description = "Build the Debian binary package"
-depends = ["build"]
+description = "Build the Debian binary package (dpkg-buildpackage builds release itself)"
+depends = ["install"]
 
 [tasks.rebuild-deb]
-run = "dpkg-buildpackage -us -uc -b -d"
-description = "Rebuild the Debian binary package"
+run = [{ task = "clean-deb" }, { task = "package" }]
+description = "Clean Debian build products, then build the package from scratch"
 
 [tasks.reinstall-deb]
+run = [{ task = "verify-deb" }, "make deb-apt-install REINSTALL=1"]
+description = "Clean rebuild, verify, then reinstall the Debian package (needs sudo)"
+depends = ["rebuild-deb"]
+
+[tasks.install-local]
+run = "make install install-desktop"
+description = "Build release, then install binaries, completion, plugin and menu entry into ~/.local (override PREFIX/PLUGIN_DIR/DESKTOP_DIR/ICON_DIR/BASH_COMPLETION_DIR)"
+depends = ["build-release"]
+
+[tasks.uninstall-local]
+run = "make uninstall"
+description = "Remove the files install-local put down (user data in ~/.config/ocstudio is kept)"
+
+[tasks.install-deb]
+run = [{ task = "verify-deb" }, "make deb-apt-install"]
+description = "Build, verify, then install the Debian package (needs sudo)"
+depends = ["package"]
+
+[tasks.uninstall-deb]
+run = "make deb-uninstall"
+description = "Remove the installed Debian package (config and profiles are kept)"
+
+[tasks.verify-deb]
 run = """
 set -euo pipefail
 version="$(dpkg-parsechangelog -S Version)"
 architecture="$(dpkg --print-architecture)"
-package="../oc-context-studio_${version}_${architecture}.deb"
+package="$PWD/../oc-context-studio_${version}_${architecture}.deb"
+[ -f "$package" ] || { printf 'Debian package not found: %s (run: mise run package)\n' "$package" >&2; exit 1; }
 
-if [ ! -f "$package" ]; then
-  printf 'Debian package not found: %s\n' "$package" >&2
-  exit 1
-fi
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+dpkg-deb -x "$package" "$work/root"
+dpkg-deb -I "$package" | sed -n '1,12p'
+dpkg-deb -c "$package" | awk '{print $6}'
+desktop-file-validate "$work/root/usr/share/applications/ocstudio.desktop"
+if command -v lintian >/dev/null; then lintian "$package"; fi
 
-sudo apt install --reinstall "$package"
+# Isolated smoke test: never touches the real profiles or OpenCode config.
+mkdir -p "$work/cfg"
+export OCSTUDIO_HOME="$work/home" OPENCODE_CONFIG_DIR="$work/cfg"
+cli="$work/root/usr/bin/ocstudio-cli"
+"$cli" --version
+"$cli" scan >/dev/null
+"$cli" profile new smoke --preset lean >/dev/null
+"$cli" budget smoke >/dev/null
+printf 'verify-deb: OK (%s)\n' "$package"
 """
-description = "Reinstall the built Debian package"
+description = "Inspect and smoke-test the built .deb in a temp dir (no install, no sudo)"
+
+[tasks.clean-deb]
+run = "make deb-clean"
+description = "Remove Debian build products for the current version (also cargo clean)"
+
+[tasks.plugin-pack]
+run = "npm pack --dry-run"
+dir = "plugins/ocstudio"
+description = "Show what the ocstudio-plugin npm package would publish"
+
+[tasks.plugin-contract]
+run = "scripts/plugin-contract.sh ${OPENCODE_BIN:-/usr/share/opencode-dev/opencode-cli} ${OPENCODE_TAG:-dev-1500}"
+description = "Plugin package contract check against an OpenCode binary (OPENCODE_BIN, OPENCODE_TAG)"
+depends = ["build-release"]
+
+# --- Version / tag / release lifecycle (scripts/release.sh) ------------------
+# Pass options after `--`, e.g. mise run bump-patch -- -m "Fix X" --dry-run
+
+[tasks.fmt-check]
+run = "cargo fmt --all -- --check"
+description = "Check Rust formatting without changing files"
+depends = ["install"]
+
+[tasks.version]
+run = "scripts/release.sh show"
+description = "Show the version in every file, the latest tag and remote tag state"
+
+[tasks.version-check]
+run = "scripts/release.sh check"
+description = "Verify Cargo.toml, Cargo.lock, debian/changelog, package.json and plugin.toml agree"
+
+[tasks.bump]
+run = "scripts/release.sh bump"
+description = "Bump all version files + changelog: mise run bump -- <major|minor|patch|revision|X.Y.Z> -m MSG [--dry-run]"
+raw_args = true
+
+[tasks.bump-major]
+run = "scripts/release.sh bump major"
+description = "Bump the major version (-m MSG for the changelog, --dry-run to preview)"
+raw_args = true
+
+[tasks.bump-minor]
+run = "scripts/release.sh bump minor"
+description = "Bump the minor version (-m MSG for the changelog, --dry-run to preview)"
+raw_args = true
+
+[tasks.bump-patch]
+run = "scripts/release.sh bump patch"
+description = "Bump the patch version (-m MSG for the changelog, --dry-run to preview)"
+raw_args = true
+
+[tasks.bump-revision]
+run = "scripts/release.sh bump revision"
+description = "Alias of bump-patch (the native Debian package carries no -N revision)"
+raw_args = true
+
+[tasks.tag]
+run = "scripts/release.sh tag"
+description = "Create the annotated vX.Y.Z tag for the current version (clean tree, versions must agree)"
+raw_args = true
+depends = ["version-check"]
+
+[tasks.tags]
+run = "scripts/release.sh tags"
+description = "List tags with local/pushed state"
+
+[tasks.tag-name]
+run = "scripts/release.sh tag-name"
+description = "Create an arbitrary annotated tag: mise run tag-name -- NAME [REF] -m MSG (not v*)"
+raw_args = true
+
+[tasks.untag]
+run = "scripts/release.sh untag"
+description = "Delete a tag: mise run untag -- NAME [--remote] [--yes]"
+raw_args = true
+
+[tasks.retag]
+run = "scripts/release.sh retag --force"
+description = "Move the current version tag to HEAD locally (see docs/PACKAGING.md before re-pushing)"
+raw_args = true
+
+[tasks.release-check]
+run = "scripts/release.sh check"
+description = "Local CI gate: fmt, clippy -D warnings, tests and version consistency"
+depends = ["fmt-check", "lint", "test"]
+
+[tasks.release-prepare]
+run = [{ task = "package" }, { task = "verify-deb" }]
+description = "Gate, then build and verify the .deb for the current version"
+depends = ["release-check"]
+
+[tasks.release]
+run = "scripts/release.sh release"
+description = "Gate, bump, commit, tag and push: mise run release -- <kind|X.Y.Z> -m MSG [--no-push] [--dry-run] [--yes]"
+raw_args = true
+depends = ["release-check"]
+
+[tasks.release-push]
+run = "scripts/release.sh push"
+description = "Push the branch and the current vX.Y.Z tag (triggers the Release workflow)"
+raw_args = true
+
+[tasks.release-dispatch]
+run = "scripts/release.sh dispatch"
+description = "Run the Release workflow for an existing pushed tag (default: current version)"
+raw_args = true
+
+[tasks.release-watch]
+run = "scripts/release.sh watch"
+description = "Follow the latest Release workflow run"
+
+[tasks.release-status]
+run = "scripts/release.sh status"
+description = "Recent CI and Release runs plus the GitHub release for the current version"
+
+[tasks.ci-run]
+run = "scripts/release.sh ci"
+description = "Dispatch the CI workflow on the current branch"
+raw_args = true
+
+[tasks.ci-watch]
+run = "scripts/release.sh watch ci.yml"
+description = "Follow the latest CI run"
+
+[tasks.publish-npm]
+run = "scripts/release.sh npm"
+description = "Dispatch the manual npm publish workflow (versions already on npm are skipped)"
+raw_args = true
 
 [tasks.add]
 run = "cargo add"

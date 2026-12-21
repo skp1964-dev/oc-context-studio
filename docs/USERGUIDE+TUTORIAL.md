@@ -33,6 +33,29 @@ make install-completions     # bash completion for ocstudio-cli
 make install-autostart       # also start the GUI on login (optional)
 ```
 
+With [mise](https://mise.jdx.dev) the same installs are tasks (`mise trust`
+once, `mise tasks` lists them all):
+
+```sh
+mise run install-local       # release build, then make install + install-desktop (~/.local)
+mise run uninstall-local     # remove exactly those files; ~/.config/ocstudio is kept
+
+mise run package             # build ../oc-context-studio_<version>_amd64.deb
+mise run verify-deb          # inspect + smoke-test the .deb in a temp dir (no sudo)
+mise run install-deb         # package -> verify-deb -> sudo apt install
+mise run reinstall-deb       # clean rebuild -> verify-deb -> sudo apt install --reinstall
+mise run uninstall-deb       # sudo apt remove (profiles and config are kept)
+```
+
+`mise run install` is only `cargo fetch` (other tasks depend on it); it does
+not install the app. To try an install without touching `~/.local`, redirect it:
+`PREFIX=/tmp/t/bin PLUGIN_DIR=/tmp/t/plugins DESKTOP_DIR=/tmp/t/apps
+ICON_DIR=/tmp/t/icons BASH_COMPLETION_DIR=/tmp/t/bc mise run install-local`
+(plain `make install install-desktop` accepts the same variables). Without
+mise, the package equivalents are `make deb-pkg`, `make deb-install`,
+`make deb-reinstall` and `make deb-uninstall`. `docs/PACKAGING.md` has the full
+task graph.
+
 Upgrading an older source install may leave `~/.local/bin/ocs`. Verify it is
 the previous OC Context Studio CLI before removing it, since cscope also uses
 that command name.
@@ -188,7 +211,8 @@ Everything above, plus:
 
 1. Keep changes small, testable and reversible; record design decisions in
    `docs/design-revision/` or `PLAN.md` before large ones.
-2. Quality gates first:
+2. Quality gates first (`mise run release-check` / `make release-check` runs
+   all of them plus the version-consistency check):
 
    ```sh
    cargo fmt --all -- --check
@@ -196,20 +220,147 @@ Everything above, plus:
    cargo test
    ```
 
-3. `cargo build --release`, then `make install` (plus desktop/autostart when
-   the surface changed).
+3. `cargo build --release`, then `make install` or `mise run install-local`
+   (plus desktop/autostart when the surface changed).
 4. Run the contract scripts above against stable **and** dev OpenCode.
 5. GUI changes need a display: launch, confirm the window
    (`xwininfo -root -tree | grep "OC Context Studio"`), screenshot layout
    changes. `cargo build` alone is not enough.
 6. Plugin-package changes: iterate through the local-path entry, then
    validate the packaged copy with `PLUGIN_CONTRACT_PKG` before publishing.
-7. Releases: one version in `Cargo.toml`, `debian/changelog`,
-   `plugins/ocstudio/package.json` and the `v*` tag; CI builds the assets and
-   publishes the npm package (`docs/PACKAGING.md`; manual dispatch:
-   `publish-npm.yml`).
+7. Releases: one version in `Cargo.toml`, `Cargo.lock`, `debian/changelog`,
+   `plugins/ocstudio/package.json`, `plugins/ocstudio/gui/plugin.toml` and the
+   `v*` tag; `scripts/release.sh` (via `mise run bump-*` / `release`, or the
+   matching `make` targets) keeps them in step and CI builds the assets and
+   publishes the npm package. See *Releasing* below and `docs/PACKAGING.md`.
 8. Never commit `target/`, `~/.config/ocstudio`, private profile names, or
    secrets in logs, commits or docs.
+
+### Releasing (maintainers)
+
+Releases are built entirely by GitHub Actions from a `v*` tag; nothing is
+uploaded from a developer machine. The lifecycle is driven by
+`scripts/release.sh`, exposed as mise tasks and Makefile targets so both give
+the same result. It never pushes or triggers CI unless the command says so, and
+every mutating command accepts `--dry-run`.
+
+**The pieces**
+
+| Piece | What it is | Run it with |
+|---|---|---|
+| Version files | `Cargo.toml`, `Cargo.lock`, `debian/changelog`, `package.json`, `plugin.toml` — one version, kept in sync | `mise run version` (show), `version-check` (verify) |
+| Bump | rewrites all of them and prepends a changelog entry | `mise run bump-patch -- -m "msg"`; also `bump-minor`, `bump-major`, `bump-revision`, `bump -- 1.2.3` |
+| Tags | annotated `vX.Y.Z`; other tags are allowed but never `v*` | `mise run tag`, `tags`, `tag-name -- NAME`, `untag -- NAME --remote`, `retag` |
+| Local gate | fmt, clippy `-D warnings`, tests, version consistency | `mise run release-check` |
+| Release | gate, bump, commit `release: vX.Y.Z`, tag, push | `mise run release -- <kind\|X.Y.Z> -m "msg"` |
+| CI/CD | CI on every push/PR; Release on every `v*` tag; npm publish on demand | `ci-run`, `release-dispatch`, `publish-npm`, `release-watch`, `release-status` |
+
+`revision` is an alias of `patch`: this is a native Debian package, so the
+version is always `X.Y.Z` with no `-N` Debian revision, and pre-release
+suffixes such as `-rc1` are rejected (they would not match between tag and
+changelog). Make equivalents: `make bump-patch MSG="..."`,
+`make bump BUMP=minor MSG="..."`, `make release BUMP=patch MSG="..."`,
+`make release-check`, `make tags`, … Preview with `DRY=1`, skip prompts with
+`YES=1`.
+
+**Tutorial: release 0.2.0**
+
+Start from a clean `main` that is up to date with `origin`.
+
+```sh
+mise run version
+#   Cargo.toml                         0.1.1  (and the other four files)
+#   latest version tag                 v0.1.1
+#   tag v0.1.1 on origin               pushed
+```
+
+1. Confirm the tree builds and packages. This runs fmt, clippy, tests, builds
+   the `.deb` and smoke-tests it in a temporary directory:
+
+   ```sh
+   mise run release-prepare
+   ```
+
+2. Preview the release. Nothing is written; you see which files change and the
+   changelog entry that would be added:
+
+   ```sh
+   mise run release -- minor -m "Provider onboarding" -m "Plugin RPC fixes" --dry-run
+   ```
+
+   Each `-m` becomes one `*` line in `debian/changelog`. A message is required.
+   `mise run release` runs the local gate (`release-check`) before the script, so
+   even a dry run takes as long as the tests; the tree must be clean.
+
+3. Create the release commit and tag **locally** first, then inspect it:
+
+   ```sh
+   mise run release -- minor -m "Provider onboarding" --no-push
+   git show --stat HEAD            # "release: v0.2.0": the five version files (changelog included)
+   mise run version-check          # versions consistent: 0.2.0
+   mise run tags                   # v0.2.0   local only
+   ```
+
+   Changed your mind (before pushing)? `git reset --hard HEAD~1 && mise run untag -- v0.2.0`.
+
+4. Push the branch and the tag. The tag push starts the Release workflow, so
+   this asks for confirmation:
+
+   ```sh
+   mise run release-push
+   mise run release-watch          # follows the run until it finishes (exit code = result)
+   ```
+
+   (`mise run release -- minor -m "..."` without `--no-push` does steps 3 and 4
+   in one go.)
+
+5. Verify what was published:
+
+   ```sh
+   mise run release-status         # CI runs, Release runs, "v0.2.0 published=... assets=10"
+   npm view ocstudio-plugin version
+   gh release download v0.2.0 -p '*.deb' -D /tmp/rel && dpkg-deb -I /tmp/rel/*.deb | head -3
+   ```
+
+What the Release workflow does for the tag (`.github/workflows/release.yml`):
+verifies `tag == Cargo.toml == debian/changelog == package.json`, builds the
+workspace, stages the portable tarball, builds the `.deb` and the Debian source
+package, assembles a source archive and `SHA256SUMS.txt`, creates (or updates)
+the GitHub release with generated notes, then publishes `ocstudio-plugin` to
+npm with provenance. If any of the three checked versions differs the run fails
+before building anything, which is why `release` and `push` run `check` first.
+
+**Guards you will meet**
+
+| Message | Cause and fix |
+|---|---|
+| `working tree has uncommitted changes` | commit or stash; `release`, `tag` and `push` need a clean tracked tree |
+| `not on main` | switch branches, or `RELEASE_BRANCH=<name>` for a deliberate release branch |
+| `main is N commit(s) behind origin/main` | `git pull --ff-only`, re-run the gate |
+| `version files disagree` | `mise run version` shows each file; `bump` rewrites them all |
+| `release needs a changelog message (-m)` | add `-m "what changed"` |
+| `X.Y.Z is not newer than ...` / `tag vX already exists` | choose a higher version; never reuse a version |
+| `is not on origin; the workflow never creates tags` | `release-dispatch` only re-runs an existing remote tag; push it first |
+
+**When a release fails**
+
+- *Environment failure (secret, npm registry hiccup, runner) and the tag is
+  correct:* fix the cause, then `mise run release-dispatch -- v0.2.0`. The
+  GitHub-release step is idempotent and npm skips versions already published.
+- *Tag needs a fix and the version was never published to npm:* commit the fix,
+  `mise run retag`, then `git push origin :refs/tags/v0.2.0 && git push origin v0.2.0`
+  (delete + push reliably re-triggers the workflow).
+- *The version already exists on npm:* never move the tag. Bump to the next patch
+  and release again; npm versions are immutable.
+- *Tag pushed by mistake:* `mise run untag -- v0.2.0 --remote`, then
+  `gh release delete v0.2.0` if a release was created.
+
+The npm-only workflow is a separate, manual path:
+`mise run publish-npm` (or `make publish-npm`) dispatches
+`.github/workflows/publish-npm.yml` from the current branch, e.g. for a
+pre-release or a retry; already-published versions are skipped. Both paths need
+the `NODE_AUTH_TOKEN` repository secret described under *Publishing the plugin
+package* in section 6.
 
 ## 2. Concepts
 
@@ -808,10 +959,12 @@ app version). Publishing runs from CI:
   pre-releases and retries; versions already on npm are skipped.
 
 ```sh
-gh workflow run publish-npm.yml -R skp1964-dev/oc-context-studio
-gh run watch
+mise run publish-npm            # or: make publish-npm
+# equivalent: gh workflow run publish-npm.yml -R skp1964-dev/oc-context-studio
+scripts/release.sh watch publish-npm.yml   # follow this workflow (release-watch follows Release)
 ```
 
+The version has to be bumped and consistent first (*Releasing* in section 1).
 Both paths need the `NODE_AUTH_TOKEN` repository secret: a **granular**
 npm token (created on npmjs.com — the classic Automation type no longer
 exists) with **"Bypass two-factor authentication" checked**, Read-and-write
@@ -1047,6 +1200,29 @@ package entry points at `/usr/bin/ocstudio`. If the menu looks stale after
 reinstalling, rebuild the cache (`kbuildsycoca6 --noincremental` on KDE) or log
 out and back in. Confirm the package entry with
 `desktop-file-validate /usr/share/applications/ocstudio.desktop`.
+
+**`mise run <task>` fails with "config files ... are not trusted".**
+Run `mise trust` once in the checkout. It also happens when `HOME` is
+overridden (the mise `cargo` shim cannot find `~/.config/mise`), so redirect
+installs with `PREFIX`/`PLUGIN_DIR`/... instead of changing `HOME`.
+
+**`mise run install` did not install anything.**
+It is only `cargo fetch`. Use `mise run install-local` (source install into
+`~/.local`) or `mise run install-deb` (package).
+
+**`mise run rebuild-deb` is slow.**
+`clean-deb` also runs `cargo clean`, so rebuilds are cold. Use `mise run package`
+or `install-deb` for incremental builds.
+
+**`verify-deb` says the package was not found.**
+It inspects `../oc-context-studio_<version>_<arch>.deb` for the version in
+`debian/changelog`; run `mise run package` first (or `clean-deb` removed it).
+
+**Release/CI task errors.**
+`gh is not authenticated` -> `gh auth login`. `... is not on origin` ->
+push the tag (`mise run release-push`) before `release-dispatch`. A failed
+Release run for a correct tag -> `mise run release-dispatch -- vX.Y.Z`. Full
+recovery table: `docs/PACKAGING.md`.
 
 **Autostart is annoying.**
 `make uninstall-autostart` (or delete

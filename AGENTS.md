@@ -140,7 +140,30 @@ cargo test                     # core unit tests
 scripts/plugin-contract.sh /usr/share/opencode-dev/opencode-cli dev-1500  # plugin package contract
 make install                   # ~/.local/bin
 make install-desktop           # menu entry + icon
+make uninstall                 # remove exactly those files (user data kept)
 ```
+
+mise tasks (`mise trust` once; `mise tasks` lists all): `install-local`/`uninstall-local`
+(source install), `package`/`rebuild-deb`/`verify-deb`/`install-deb`/`reinstall-deb`/
+`uninstall-deb`/`clean-deb` (Debian; `rebuild-deb` and `clean-deb` also run
+`cargo clean`; the `*-deb` tasks that call `apt` need sudo), `release-check`
+(local CI gate). `mise run install` is only `cargo fetch`. Never override `HOME`
+when running mise/make (the cargo shim breaks); use `PREFIX`, `PLUGIN_DIR`,
+`DESKTOP_DIR`, `ICON_DIR`, `BASH_COMPLETION_DIR` to test an install in a temp dir.
+
+Version / tag / release lifecycle — all through `scripts/release.sh` (mise tasks
+`version`, `version-check`, `bump-{major,minor,patch,revision}`, `tag`, `tags`,
+`tag-name`, `untag`, `retag`, `release`, `release-push`, `release-dispatch`,
+`release-watch`, `release-status`, `ci-run`, `ci-watch`, `publish-npm`; matching
+`make` targets; `--dry-run`/`DRY=1` previews). Do not bump versions or tag by
+hand: five files must agree (`Cargo.toml`, `Cargo.lock`, `debian/changelog`,
+`plugins/ocstudio/package.json`, `plugins/ocstudio/gui/plugin.toml`) and the
+script keeps them in sync. **Never push a tag, dispatch a workflow, or run
+`release`/`release-push`/`publish-npm`/`untag --remote`/`retag` without explicit
+owner approval** — a tag push publishes a GitHub release and an npm version, and
+npm versions are immutable. Test lifecycle changes in a throwaway clone with a
+local bare repo as `origin`. See `docs/PACKAGING.md` and the *Releasing* section
+of `docs/USERGUIDE+TUTORIAL.md`.
 
 Debian package and release assets:
 
@@ -417,7 +440,9 @@ screenshot if layout changed.
   available; the package recommends `desktop-file-utils` and
   `hicolor-icon-theme` so dpkg triggers register the menu entry, and CI checks
   the built `.deb` contains a valid `/usr/share/applications/ocstudio.desktop`.
-- One version, three places: `Cargo.toml`, `debian/changelog`, and the `v*` tag.
+- One version, six places: `Cargo.toml`, `Cargo.lock`, `debian/changelog`,
+  `plugins/ocstudio/package.json`, `plugins/ocstudio/gui/plugin.toml`, and the `v*` tag
+  (CI checks Cargo, changelog, `package.json` and the tag; `scripts/release.sh` syncs all).
   The release workflow fails if they disagree.
 - CI (`.github/workflows/ci.yml`) gates on fmt, clippy `-D warnings`, tests, a
   release build and a CLI/GUI smoke test, then builds the `.deb` artifact.

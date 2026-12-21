@@ -128,12 +128,42 @@ mise run run-gui             # ocstudio GUI (requires a display)
 ```
 
 `mise run lint` follows the CI Clippy checks, `mise run fmt` formats all
-workspace crates, and `mise run package` builds the Debian binary package. Use
-`mise run rebuild-deb` to rebuild it and `mise run reinstall-deb` to reinstall
-the built package with apt (which prompts for sudo access). See
-`docs/PACKAGING.md` for prerequisites. `mise run clean` removes only Cargo
-build artifacts. For dependencies, specify a workspace package, e.g.
+workspace crates, and `mise run package` builds the Debian binary package.
+`mise run install` is only `cargo fetch`; to install the app use
+`mise run install-local` (source install into `~/.local`, undo with
+`uninstall-local`) or `mise run install-deb` (build, verify, `sudo apt install`).
+`rebuild-deb` and `reinstall-deb` do clean rebuilds, `verify-deb` inspects and
+smoke-tests the built `.deb` without installing it, and `mise run clean` removes
+only Cargo build artifacts (`clean-deb` also removes Debian build products).
+For dependencies, specify a workspace package, e.g.
 `mise run add -- --package ocstudio-core <dependency>`.
+
+### Versions, tags and releases
+
+One version lives in `Cargo.toml`, `Cargo.lock`, `debian/changelog`,
+`plugins/ocstudio/package.json` and `plugins/ocstudio/gui/plugin.toml`; the
+`v*` tag must match. `scripts/release.sh` keeps them in sync and is exposed as
+mise tasks and `make` targets (both accept `--dry-run` / `DRY=1`):
+
+```sh
+mise run version                         # show versions, latest tag, remote state
+mise run bump-patch -- -m "Fix X"        # also bump-minor, bump-major, bump-revision
+mise run release-check                   # fmt + clippy + tests + version consistency
+mise run release -- minor -m "Add Y"    # gate, bump, commit, tag, push (starts CI release)
+mise run release -- minor -m "Add Y" --no-push   # stop after the local commit and tag
+mise run release-push                    # push branch + tag later
+mise run release-watch                   # follow the Release workflow
+mise run release-status                  # CI / Release runs and the GitHub release
+mise run release-dispatch -- v0.2.0      # re-run Release for an existing pushed tag
+mise run tags                            # tags with local/pushed state
+```
+
+`make release BUMP=minor MSG="Add Y"`, `make bump-patch MSG=...`,
+`make release-check`, `make tags` and the other `make` targets do the same
+without mise. The full tutorial (a worked 0.2.0 release, guards, recovery from
+a failed run) is in section 1 of
+[`docs/USERGUIDE+TUTORIAL.md`](docs/USERGUIDE+TUTORIAL.md#releasing-maintainers);
+the workflow map and task graph are in [`docs/PACKAGING.md`](docs/PACKAGING.md).
 
 `prj doctor` requires a version of prj that supports virtual Cargo
 workspaces. `prj init cargo <name>` creates a new directory; it does not
