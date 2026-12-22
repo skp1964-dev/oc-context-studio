@@ -1,0 +1,18 @@
+[
+  {
+    "prompt": "List the saved OC Context Studio profiles using a tool.",
+    "expect_tools": ["profile_list"]
+  },
+  {
+    "prompt": "Show the context budget for the 'lean' profile using a tool.",
+    "expect_tools": ["budget"]
+  },
+  {
+    "prompt": "Scan this machine's OpenCode skills, MCP servers and instruction files with a tool.",
+    "expect_tools": ["scan"]
+  },
+  {
+    "prompt": "List the detected provider/model strings using a tool.",
+    "expect_tools": ["models_list"]
+  }
+]
