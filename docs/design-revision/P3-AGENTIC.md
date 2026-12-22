@@ -92,6 +92,42 @@ framework - consumes the same versioned tool schema.
 | 4 | Fine-tune / post-train a small model on exported traces (external pipeline), register it as a provider | Fine-tuned model beats the baseline on the eval set at lower cost |
 | 5 | Optional MCP frontends (Pi or another runtime) over the same tool server | Same tools, same approval semantics, no second implementation |
 
+## Phase 0 audit and refined design (2026-12-22)
+
+**Audit.** `agent_api` already exposes exactly the contract the loop needs:
+`ToolSpec { name, description, input_schema, read_only, destructive, open_world }`,
+`tool_specs()` (22 tools: 8 read-only, 14 mutating) and
+`call_tool(name, args) -> Result<Value, ToolError>` (`InvalidParams` vs
+`Execution`). `mcp_server` already filters and gates on `read_only`. No tool is
+missing an effect classification, so the Phase 0 exit criteria are met.
+
+**Refinements adopted before implementation.**
+
+1. `agent_api::tool_spec(name)` - one lookup helper, used by the MCP server
+   and the loop instead of repeated linear scans of `tool_specs()`.
+2. `llm.rs` - protocol types (`ChatMessage`, `ToolCall`, `ChatRequest`,
+   `ChatResponse`, `Usage`) and a narrow `ChatModel` trait. The first
+   implementation is OpenAI-compatible and reuses the providers transport
+   (curl via stdin config, tokens never in argv); Anthropic is a second
+   implementation of the same trait, not a fork of the loop.
+3. `agent_loop.rs` - the bounded loop with a read-only gate, an approval
+   callback for mutating tools, an injectable tool runner (so the loop is
+   testable without touching the machine) and a JSONL trace sink. The loop
+   depends on `agent_api`, never on a specific model transport.
+4. `ocstudio-cli ask` - Phase 1 console: `--model provider/model` (resolved
+   from the native provider config), read-only tools only, trace on by
+   default under the ocstudio data root. `--json` emits one event per step.
+5. Traces are written 0600, one file per run, with key/token/secret/password
+   argument fields redacted before serialization.
+
+**Reflection against the goals.** Goal 1 (drive ocstudio's own logic) is
+covered by dispatching the existing 22-tool catalog, not a new action layer.
+Goal 2 (any model) is covered by the `ChatModel` trait plus the existing
+provider config/resolution. Goal 3 (fine-tuning) is covered by stable schemas
+and the trace corpus. Goal 4 (natural-language console) starts with `ask` and
+reuses the same loop in the GUI later. The non-goals are intact: OpenCode stays
+opaque, no always-on mutating tool, no parallel policy engine.
+
 ## Open decisions (owner)
 
 - Default model for the console, and whether local-only is the default.
