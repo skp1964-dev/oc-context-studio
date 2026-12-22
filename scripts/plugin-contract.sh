@@ -53,6 +53,10 @@ if [ "$1" = "profile" ] && [ "$2" = "list" ]; then
   printf '[]\n'
   exit 0
 fi
+if [ "$1" = "agent" ] && [ "$2" = "render" ]; then
+  printf '{"name":"ocstudio-contract","description":"contract agent","mode":"primary","permissions":[{"action":"skill","resource":"*","effect":"deny"}]}\n'
+  exit 0
+fi
 printf 'stub\n'
 STUB
 chmod +x "$TMP/bin/ocstudio-cli"
@@ -130,6 +134,19 @@ text = d.get("output", {}).get("text")
 if text != "[]":
     raise SystemExit(f"FAIL: RPC listProfiles returned {d}")
 print("OK RPC listProfiles")
+PY
+
+AGENT="$(curl -s -m 10 -u "opencode:$PASS" -X POST \
+  "http://127.0.0.1:$PORT/api/rpc/ocstudio/registerProfileAgent" \
+  -H 'content-type: application/json' --data '{"input":{"name":"contract"}}')"
+printf '%s' "$AGENT" > "$TMP/agent.json"
+python3 - "$TMP/agent.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+text = (d.get("output") or {}).get("text")
+if text != "ocstudio-contract":
+    raise SystemExit(f"FAIL: RPC registerProfileAgent returned {d}")
+print("OK RPC registerProfileAgent")
 PY
 
 SKILLS="$(curl -s -m 10 -u "opencode:$PASS" -X POST \

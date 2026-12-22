@@ -17,6 +17,17 @@ const NAME = {
 };
 
 /** @type {any} */
+const SESSION_AGENT = {
+  type: "object",
+  properties: {
+    sessionID: { type: "string" },
+    agent: { type: "string" },
+  },
+  required: ["sessionID", "agent"],
+  additionalProperties: false,
+};
+
+/** @type {any} */
 const TEXT = {
   type: "object",
   properties: { text: { type: "string" } },
@@ -44,6 +55,8 @@ export const Ocstudio = Rpc.define({
     doctor: read(EMPTY),
     applyProfile: read(NAME),
     revertProfile: read(NAME),
+    registerProfileAgent: read(NAME),
+    switchSessionAgent: read(SESSION_AGENT),
     status: read(EMPTY),
     tools: read(EMPTY),
     skills: read(EMPTY),

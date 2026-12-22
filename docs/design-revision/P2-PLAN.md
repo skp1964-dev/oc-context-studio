@@ -81,10 +81,12 @@ for dynamic profiles; keep file-based native agents for persistent profiles."
   (a) implemented now: the `applyProfile`/`revertProfile` RPC handlers call
   `ctx.agent.reload()`, so a freshly written or reverted profile agent is live
   without a server restart;
-  (b) next: a CLI render command (for example `agent render <profile> --json`)
-  that emits the same Agent.Info the agent file would contain, so the plugin
-  can `editor.update` a session-scoped agent without duplicating
-  `Profile::rules` in JS;
+  (b) implemented 2026-12-22: `ocstudio-cli agent render <profile> [--json]`
+  emits the same Agent.Info the agent file contains (one shared
+  `apply::agent_info`, so `Profile::rules` is never duplicated in JS), and the
+  plugin RPCs `registerProfileAgent` (dynamic `editor.update` upsert) and
+  `switchSessionAgent` (`session.switchAgent`) consume it. The plugin
+  contract verifies dynamic registration against dev-1500;
   (c) migration: persistent profiles/overlays keep their current behaviour,
   and the strict runtime stays while native session scoping is incomplete.
 

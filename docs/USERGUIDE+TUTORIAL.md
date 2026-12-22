@@ -1026,6 +1026,7 @@ ocstudio-cli mcp list
 ocstudio-cli mcp remove NAME [--force]
 ocstudio-cli library project [--force] [--json]
 ocstudio-cli test-model <provider/model>
+ocstudio-cli agent render PROFILE [--json]
 ocstudio-cli provider probe URL [--kind openai|anthropic] [--api-key-env VAR] [--api-key-stdin]
                                [--model ID]... [--test] [--json]
 ocstudio-cli provider add ID --url URL [--name NAME] [--kind openai|anthropic]

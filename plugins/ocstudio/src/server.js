@@ -222,6 +222,43 @@ export default {
         await ctx.agent?.reload?.();
         return out;
       },
+      registerProfileAgent: async (input) => {
+        const raw = await runOcs(ctx, ["agent", "render", String(input.name), "--json"]);
+        const info = JSON.parse(raw);
+        const id = String(info.name || info.id || "");
+        if (!id) throw new Error("agent render returned no agent name");
+        if (!ctx.agent?.transform) {
+          throw new Error("this OpenCode host has no agent registration API");
+        }
+        await ctx.agent.transform((/** @type {any} */ editor) => {
+          editor.update(id, (/** @type {any} */ agent) => {
+            if (info.description) agent.description = info.description;
+            agent.mode = info.mode || "primary";
+            if (info.model) {
+              const model = String(info.model);
+              const slash = model.indexOf("/");
+              if (slash > 0) {
+                agent.model = {
+                  providerID: model.slice(0, slash),
+                  id: model.slice(slash + 1),
+                };
+              }
+            }
+            if (Array.isArray(info.permissions)) agent.permissions = info.permissions;
+          });
+        });
+        return id;
+      },
+      switchSessionAgent: async (input) => {
+        if (!ctx.session?.switchAgent) {
+          throw new Error("this OpenCode host has no session agent API");
+        }
+        await ctx.session.switchAgent({
+          sessionID: String(input.sessionID),
+          agent: String(input.agent),
+        });
+        return `switched session ${input.sessionID} to agent ${input.agent}`;
+      },
       status: () => runOcs(ctx, ["plugin", "status"]),
       tools: async () => JSON.stringify(await toolSnapshot(ctx)),
       skills: async () => JSON.stringify(await skillSnapshot(ctx)),

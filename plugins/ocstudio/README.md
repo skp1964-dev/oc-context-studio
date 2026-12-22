@@ -40,7 +40,7 @@ Options:
 | Export | Role |
 | --- | --- |
 | `.` / `./server` | `/ocstudio` composer command, typed RPC implementation, optional read-only tools |
-| `./rpc` | RPC contract: `listProfiles`, `showProfile`, `budget`, `doctor`, `applyProfile`, `revertProfile`, `status`, `tools`, `skills`, `snapshot` |
+| `./rpc` | RPC contract: `listProfiles`, `showProfile`, `budget`, `doctor`, `applyProfile`, `revertProfile`, `registerProfileAgent`, `switchSessionAgent`, `status`, `tools`, `skills`, `snapshot` |
 | `./gui-experimental` | `gui/plugin.toml` + `gui/init.js` for OpenCode Desktop (contract 1.22, `server-rpc` capability) |
 
 The GUI panel lists profiles, shows a profile's budget, and can apply a profile.

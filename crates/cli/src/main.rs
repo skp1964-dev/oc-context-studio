@@ -277,6 +277,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ProfileCmd,
     },
+    /// Render the native agent a profile generates.
+    Agent {
+        #[command(subcommand)]
+        cmd: AgentCmd,
+    },
     /// Show a profile's context budget.
     Budget {
         #[arg(add = ArgValueCompleter::new(complete_profile))]
@@ -349,6 +354,18 @@ enum Cmd {
     },
     /// Machine-readable handshake for the plugin surfaces.
     PluginHandshake,
+}
+
+#[derive(Subcommand)]
+enum AgentCmd {
+    /// Print the generated agent for one profile.
+    Render {
+        #[arg(add = ArgValueCompleter::new(complete_profile))]
+        name: String,
+        /// Print the Agent.Info fields as JSON instead of the Markdown file.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1722,6 +1739,20 @@ fn run() -> Result<()> {
                 print_comparison(&comparison);
             }
         }
+        Cmd::Agent { cmd } => match cmd {
+            AgentCmd::Render { name, json } => {
+                let i = inv(None)?;
+                let p = profile::load(&name)?;
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&apply::agent_info(&p, &i))?
+                    );
+                } else {
+                    print!("{}", apply::agent_markdown(&p, &i)?);
+                }
+            }
+        },
         Cmd::Apply { name } => {
             let i = inv(None)?;
             let p = profile::load(&name)?;
