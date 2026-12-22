@@ -133,6 +133,10 @@ other auto-loaded plugins in `~/.config/opencode/plugins/` (`graphify.js`,
   and its approval step.
 - `@opencode/plugin` on npm: `latest = 2.6.4`, `dev = 0.0.0-dev-1503` at probe
   time. `@opencode/ui` is supplied by the host for local plugins.
+  **Re-checked 2026-12-22:** `latest = 2.6.6`, `dev = 0.0.0-dev-1564`; 2.6.6
+  adds the `ctx.agent` domain (`transform` with an upserting `AgentEditor`,
+  plus `reload`). The installed dev-1500 host already carries the
+  `promise/agent` runtime module (see P2-PLAN W2).
 - `opencode debug paths` shows config and data roots are separate; strict
   runtime isolates only the config dir, leaving the data-dir auth store
   available.

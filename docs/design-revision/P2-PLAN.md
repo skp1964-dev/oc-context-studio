@@ -47,6 +47,10 @@ it."
   path for existing profiles/overlays, and whether the strict runtime is kept
   only while isolation adds value). Owner confirms before any feature removal.
 - **Status 2026-12-20:** not triggered (see baseline).
+- **Status 2026-12-22:** not triggered on re-check. dev-1500 `opencode --help`
+  still has no profile/budget/context subcommands, `session` still offers only
+  list/delete/export/import, and the config schema has no profile/budget/context
+  keys (only the existing `permission`/`permissions`/`policies`).
 
 ### W2 — Native plugin agent registration / dynamic profiles
 
@@ -61,6 +65,28 @@ for dynamic profiles; keep file-based native agents for persistent profiles."
 - **On trigger:** dynamic per-session profiles via native registration;
   persistent profiles stay file-based native agents (invariant 16).
 - **Status 2026-12-20:** not triggered (see baseline).
+- **Status 2026-12-22: TRIGGERED.** `@opencode/plugin` 2.6.6 (npm `latest`;
+  dev tag `0.0.0-dev-1564`) exposes `ctx.agent` with
+  `transform(callback: (editor: AgentEditor) => void)` and `reload()`.
+  `AgentEditor` provides `list/get/default/update/remove`; the plugin docs
+  state that `editor.update(id, fn)` registers a new agent when the id is
+  absent (seeded from `Agent.Info.default(id)`) and edits it when present.
+  The installed dev-1500 host contains the `promise/agent` runtime module
+  (`switchAgent` symbols present), so the surface exists here. `AgentApi`
+  itself stays read-only (`list`/`get`); registration happens only through
+  the transform.
+- **W2-D1 (proposed scope; owner sign-off needed before migrating profiles).**
+  Keep file-based agents as the persistent default (invariant 16). Dynamic
+  registration is limited to session-scoped use:
+  (a) implemented now: the `applyProfile`/`revertProfile` RPC handlers call
+  `ctx.agent.reload()`, so a freshly written or reverted profile agent is live
+  without a server restart;
+  (b) next: a CLI render command (for example `agent render <profile> --json`)
+  that emits the same Agent.Info the agent file would contain, so the plugin
+  can `editor.update` a session-scoped agent without duplicating
+  `Profile::rules` in JS;
+  (c) migration: persistent profiles/overlays keep their current behaviour,
+  and the strict runtime stays while native session scoping is incomplete.
 
 ### W3 — Upstream contributions
 
@@ -95,6 +121,10 @@ organization use; keep ocstudio local-first and policy-aware."
   `opencode.provider.opencode` as built-ins that ignore removal; dev-1500
   exposes no built-in plugin ids via `plugin list --builtin` (probe §7.2), so
   no org Console is active on this machine.
+- **Status 2026-12-22:** not triggered on re-check. `opencode --standalone
+  plugin list --builtin` (dev-1500) lists only the local `herdr-opencode`
+  plugin, and the effective `/api/config` document has no `policies` entries
+  or Console-delivered sources.
 
 ## Per-release compatibility re-check
 

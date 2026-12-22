@@ -210,8 +210,18 @@ export default {
       showProfile: (input) => runOcs(ctx, ["profile", "show", String(input.name)]),
       budget: (input) => runOcs(ctx, ["budget", String(input.name)]),
       doctor: () => runOcs(ctx, ["doctor"]),
-      applyProfile: (input) => runOcs(ctx, ["apply", String(input.name)]),
-      revertProfile: (input) => runOcs(ctx, ["revert", String(input.name)]),
+      applyProfile: async (input) => {
+        const out = await runOcs(ctx, ["apply", String(input.name)]);
+        // Agent files changed on disk: refresh the running server's agent list
+        // so the profile agent is usable without a restart (P2 W2-D1).
+        await ctx.agent?.reload?.();
+        return out;
+      },
+      revertProfile: async (input) => {
+        const out = await runOcs(ctx, ["revert", String(input.name)]);
+        await ctx.agent?.reload?.();
+        return out;
+      },
       status: () => runOcs(ctx, ["plugin", "status"]),
       tools: async () => JSON.stringify(await toolSnapshot(ctx)),
       skills: async () => JSON.stringify(await skillSnapshot(ctx)),
