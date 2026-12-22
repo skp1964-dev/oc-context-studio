@@ -8,6 +8,8 @@ use ocstudio_core::{
 };
 use std::ffi::OsStr;
 use std::io::Read;
+mod console;
+
 use std::path::PathBuf;
 
 fn candidates<I>(values: I, current: &OsStr) -> Vec<CompletionCandidate>
@@ -93,6 +95,37 @@ fn complete_providers(current: &OsStr) -> Vec<CompletionCandidate> {
             .map(|p| p.id),
         current,
     )
+}
+
+/// Resolve a model reference and build the chat client used by `ask` and
+/// the interactive console.
+fn chat_client(
+    model: Option<String>,
+    api_key_env: Option<String>,
+    api_key_stdin: bool,
+) -> Result<(llm::OpenAiModel, String)> {
+    let model_ref = model
+        .or_else(|| std::env::var("OPENCODE_MODEL").ok())
+        .filter(|value| !value.trim().is_empty())
+        .context("pass --model provider/model (or set OPENCODE_MODEL)")?;
+    let endpoint = providers::resolve_model_endpoint(&model_ref)?;
+    anyhow::ensure!(
+        endpoint.kind == providers::ApiKind::OpenAi,
+        "the agent console currently supports OpenAI-compatible providers only ({} is {})",
+        endpoint.provider,
+        endpoint.kind.label()
+    );
+    let token = if api_key_stdin {
+        Some(read_stdin_token()?)
+    } else {
+        None
+    };
+    let client = llm::OpenAiModel::new(
+        &endpoint.base_url,
+        api_key_env.or(endpoint.api_key_env),
+        token,
+    );
+    Ok((client, model_ref))
 }
 
 fn read_stdin_token() -> Result<String> {
@@ -333,6 +366,21 @@ enum Cmd {
         no_trace: bool,
         #[arg(long)]
         json: bool,
+    },
+    /// Interactive agent console (TUI).
+    Console {
+        /// Model reference provider/model (defaults to OPENCODE_MODEL).
+        #[arg(long)]
+        model: Option<String>,
+        /// Override the provider's stored API key environment variable.
+        #[arg(long, value_name = "VAR")]
+        api_key_env: Option<String>,
+        /// Read a one-time API token from stdin (never stored).
+        #[arg(long)]
+        api_key_stdin: bool,
+        /// Maximum model turns per request.
+        #[arg(long)]
+        max_steps: Option<usize>,
     },
     /// Open an existing session, switch its profile agent, or create a new
     /// native-agent session from a profile.
@@ -1804,27 +1852,7 @@ fn run() -> Result<()> {
         } => {
             let prompt = prompt.join(" ");
             anyhow::ensure!(!prompt.trim().is_empty(), "ask needs a prompt");
-            let model_ref = model
-                .or_else(|| std::env::var("OPENCODE_MODEL").ok())
-                .filter(|value| !value.trim().is_empty())
-                .context("pass --model provider/model (or set OPENCODE_MODEL)")?;
-            let endpoint = providers::resolve_model_endpoint(&model_ref)?;
-            anyhow::ensure!(
-                endpoint.kind == providers::ApiKind::OpenAi,
-                "ask currently supports OpenAI-compatible providers only ({} is {})",
-                endpoint.provider,
-                endpoint.kind.label()
-            );
-            let token = if api_key_stdin {
-                Some(read_stdin_token()?)
-            } else {
-                None
-            };
-            let client = llm::OpenAiModel::new(
-                &endpoint.base_url,
-                api_key_env.or(endpoint.api_key_env),
-                token,
-            );
+            let (client, model_ref) = chat_client(model, api_key_env, api_key_stdin)?;
             let trace_writer = if no_trace {
                 None
             } else if let Some(path) = trace {
@@ -1856,6 +1884,22 @@ fn run() -> Result<()> {
                     eprintln!("trace: {}", trace.path().display());
                 }
             }
+        }
+        Cmd::Console {
+            model,
+            api_key_env,
+            api_key_stdin,
+            max_steps,
+        } => {
+            let (client, model_ref) = chat_client(model, api_key_env, api_key_stdin)?;
+            let (profiles, _) = apply::studio_paths();
+            let root = profiles.parent().unwrap_or(&profiles);
+            console::run(console::ConsoleOptions {
+                client,
+                model_ref,
+                max_steps: max_steps.unwrap_or(agent_loop::DEFAULT_MAX_STEPS),
+                trace_dir: Some(root.join("traces")),
+            })?;
         }
         Cmd::Launch {
             name,

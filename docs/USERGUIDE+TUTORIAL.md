@@ -1029,6 +1029,8 @@ ocstudio-cli test-model <provider/model>
 ocstudio-cli agent render PROFILE [--json]
 ocstudio-cli ask [PROMPT]... [--model PROVIDER/MODEL] [--api-key-env VAR]
                  [--api-key-stdin] [--max-steps N] [--trace FILE | --no-trace] [--json]
+ocstudio-cli console [--model PROVIDER/MODEL] [--api-key-env VAR] [--api-key-stdin]
+                     [--max-steps N]
 ocstudio-cli provider probe URL [--kind openai|anthropic] [--api-key-env VAR] [--api-key-stdin]
                                [--model ID]... [--test] [--json]
 ocstudio-cli provider add ID --url URL [--name NAME] [--kind openai|anthropic]

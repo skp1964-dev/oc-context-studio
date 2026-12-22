@@ -49,6 +49,13 @@ pub struct AgentOutcome {
     pub tool_calls: Vec<ToolRecord>,
 }
 
+/// Progress emitted while a run executes, for consoles and logs.
+#[derive(Debug, Clone, Serialize)]
+pub enum AgentEvent {
+    /// A tool call finished (allowed or not).
+    Tool(ToolRecord),
+}
+
 /// Executes a tool by name. Injectable so the loop can be tested without
 /// touching the machine.
 pub type ToolRunner<'a> = &'a dyn Fn(&str, Value) -> Result<Value, String>;
@@ -169,6 +176,8 @@ pub struct Agent<'a> {
     pub runner: Option<ToolRunner<'a>>,
     /// Approval for mutating tools; `None` denies them.
     pub approve: Option<Approver<'a>>,
+    /// Optional progress sink (tool calls as they finish).
+    pub events: Option<&'a dyn Fn(AgentEvent)>,
     pub trace: Option<&'a TraceWriter>,
 }
 
@@ -182,6 +191,7 @@ impl<'a> Agent<'a> {
             max_tokens: None,
             runner: None,
             approve: None,
+            events: None,
             trace: None,
         }
     }
@@ -288,6 +298,9 @@ impl<'a> Agent<'a> {
             ok,
             output,
         };
+        if let Some(events) = self.events {
+            events(AgentEvent::Tool(record.clone()));
+        }
         if let Some(trace) = self.trace {
             trace.append(&json!({
                 "ts": now_ts(),
