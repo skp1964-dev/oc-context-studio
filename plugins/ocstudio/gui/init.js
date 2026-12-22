@@ -103,6 +103,24 @@ module.exports = plugin.defineWindow((ctx) => {
         });
     }
 
+    function register(name) {
+        const attempt = state.attempt + 1;
+        state = { ...state, attempt, loading: true, error: "" };
+        changed.Fire();
+        task.spawn(async () => {
+            const result = await rpc("registerProfileAgent", { name });
+            if (state.attempt !== attempt) return;
+            if (result.ok) {
+                state = { ...state, loading: false, output: `Registered agent ${result.text} for ${name}.`, error: "" };
+                Toast.Success("OC Context Studio", `Registered ${result.text}`);
+            } else {
+                state = { ...state, loading: false, error: result.error };
+                Toast.Error("OC Context Studio", result.error);
+            }
+            changed.Fire();
+        });
+    }
+
     function apply(name) {
         const attempt = state.attempt + 1;
         state = { ...state, attempt, loading: true, error: "" };
@@ -185,6 +203,14 @@ module.exports = plugin.defineWindow((ctx) => {
                                     variant: "ghost",
                                     disabled: state.loading,
                                     onPress: view.Handler(() => showBudget(profile.name)),
+                                }),
+                                ui.button({
+                                    key: `register-${profile.name}`,
+                                    text: "Register",
+                                    size: "small",
+                                    variant: "ghost",
+                                    disabled: state.loading,
+                                    onPress: view.Handler(() => register(profile.name)),
                                 }),
                                 ui.button({
                                     key: `apply-${profile.name}`,
