@@ -1,0 +1,101 @@
+# P3 plan - integrated agentic console for ocstudio
+
+> Started 2026-12-22. Owner intent stated the same day: ocstudio should become
+> a model for a purpose-built Rust application with integrated agentic
+> capabilities, driving its own functions with LLMs, SLMs or fine-tuned /
+> post-trained models. Pi (the embeddable TS agent toolkit) was referenced for
+> its architecture and capability shape, not as a required dependency; a
+> maintained Rust framework/library is preferred.
+
+## Goals
+
+1. Let a model drive ocstudio's own capabilities beyond the hard-wired flows
+   (scan, profiles, providers, budget, doctor, library, plugin maintenance).
+2. Connect to any configured model: hosted LLMs, local SLMs, fine-tuned models
+   served behind an OpenAI- or Anthropic-compatible endpoint.
+3. Make the tool surface and traces good enough to fine-tune / post-train a
+   small model on ocstudio tasks.
+4. Give new and non-expert users a natural-language console instead of a
+   command syntax.
+
+## Non-goals
+
+- Replacing or wrapping OpenCode's agent/session machinery. OpenCode stays
+  opaque: ocstudio sees it through configuration, tests and validation only
+  (the advisory's ownership boundary).
+- A second always-on runtime inside the OpenCode plugin.
+- Always-registered mutating agent tools (invariant 16). Mutations stay
+  user-invoked with confirmation.
+- A parallel policy engine. Native policies remain hard bounds; the agent
+  uses permissions and the existing validated edit paths.
+
+## Architecture
+
+**Tool contract is the base, not a framework.** The durable asset is
+`crates/core/src/agent_api.rs` (agent-facing tool catalog + dispatch), already
+exposed over MCP by `mcp_server.rs` (`mcp serve`, read-only by default,
+`--allow-mutations` opt-in). Every runtime - the Rust loop, Pi or a future
+framework - consumes the same versioned tool schema.
+
+```
+        +--------------------------+
+        | model (LLM / SLM / FT)    |
+        +------------+-------------+
+                     | tool calls (JSON schema)
+        +------------v-------------+
+        | agent loop (Rust)        |  crates/core/src/agent_loop.rs
+        |  budget, steps, cancel,  |
+        |  approval gate           |
+        +------------+-------------+
+                     | dispatch
+        +------------v-------------+
+        | agent_api tool catalog   |  existing management actions
+        +------------+-------------+
+                     | validated paths only
+        +------------v-------------+
+        | ocstudio core (config_edit, apply, providers, ...)
+        +--------------------------+
+```
+
+- **Model client.** Reuse the provider configuration and probing in
+  `providers.rs`. Evaluate maintained Rust crates (for example `rig`,
+  `async-openai`, `llm`) against our needs - OpenAI and Anthropic wire
+  protocols, streaming, tool calling - and keep the choice behind one small
+  trait so it can be swapped. Local engines (Basalt, Ollama, llama.cpp) and
+  fine-tuned checkpoints are all just OpenAI-compatible endpoints.
+- **Loop.** Bounded: max steps, token budget, cancellation, deterministic tool
+  ordering, and a hard stop when a tool needs approval that was not granted.
+  No hidden retries.
+- **Approval gate.** Read-only tools may run automatically. Mutating tools
+  require an explicit confirmation (interactive `y/N`, or `--auto` with the
+  exact tool list declared in the invocation). Every mutation still goes
+  through `config_edit`'s validated, backed-up, atomic path.
+- **Console surfaces.** `ocstudio-cli ask "..."` (one-shot and REPL, `--json`
+  events) first; then an egui chat panel in the standalone GUI. The OpenCode
+  plugin GUI may forward to the same RPC later.
+- **Traces.** Append-only JSONL per run:
+  `{ts, model, prompt_hash, tool, args, result, approved, tokens_in,
+  tokens_out}` with secrets redacted by construction (never log env values or
+  file contents). This doubles as the fine-tuning dataset and the eval corpus.
+- **Evaluation.** Reuse the contract scripts and add fixed task fixtures
+  (for example "prune stale provider models", "find the profile with the
+  biggest fixed prompt") scored by outcome, not by prose.
+
+## Phases
+
+| Phase | Deliverable | Exit criteria |
+|---|---|---|
+| 0 | This plan + tool-contract audit (read-only vs mutating, schema completeness) | Every catalogued tool has effect classification, schema and a validated path |
+| 1 | Rust agent loop + `ocstudio-cli ask` with read-only tools and one provider | A prompt can scan/query and answer; traces written; no mutation possible |
+| 2 | Mutating tools behind confirmation + `--auto` allowlist; GUI console panel | A confirmed mutation is applied through the existing editor and appears in traces |
+| 3 | Trace export + eval fixtures; baseline scores for the session's current models | Reproducible scores per model; regressions caught |
+| 4 | Fine-tune / post-train a small model on exported traces (external pipeline), register it as a provider | Fine-tuned model beats the baseline on the eval set at lower cost |
+| 5 | Optional MCP frontends (Pi or another runtime) over the same tool server | Same tools, same approval semantics, no second implementation |
+
+## Open decisions (owner)
+
+- Default model for the console, and whether local-only is the default.
+- CLI first or GUI panel first (plan assumes CLI first).
+- Which mutating tools are ever allowed under `--auto`.
+- Where traces live (`~/.config/ocstudio/traces/` proposed) and their
+  retention period.
