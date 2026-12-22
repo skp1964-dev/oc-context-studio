@@ -157,6 +157,7 @@ impl ConsoleTab {
             ui.label("Model");
             ui.add(
                 egui::TextEdit::singleline(&mut self.model)
+                    .id(egui::Id::new("console-model"))
                     .hint_text("provider/model")
                     .desired_width(300.0),
             )
@@ -228,8 +229,12 @@ impl ConsoleTab {
         let mut submit = false;
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 70.0).max(120.0);
+            // Explicit id: widgets created conditionally above (the working
+            // spinner, the approval row) would otherwise shift the auto id,
+            // and egui drops keyboard focus when a widget's id changes.
             let response = ui.add(
                 egui::TextEdit::singleline(&mut self.input)
+                    .id(egui::Id::new("console-prompt"))
                     .hint_text("Ask the console to inspect or change ocstudio…")
                     .desired_width(width),
             );
@@ -313,4 +318,78 @@ fn start_worker(
         }
     });
     (event_rx, approval_tx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(ctx: &egui::Context, tab: &mut ConsoleTab, events: Vec<egui::Event>) {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 820.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| tab.ui(ui));
+        });
+    }
+
+    fn tab_key() -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::default(),
+        }
+    }
+
+    fn text(s: &str) -> egui::Event {
+        egui::Event::Text(s.to_string())
+    }
+
+    /// Focus the prompt input by tabbing through the console widgets, probing
+    /// with a letter after each Tab until the letter lands in the input.
+    fn focus_prompt(ctx: &egui::Context, tab: &mut ConsoleTab) {
+        for _ in 0..12 {
+            frame(ctx, tab, vec![tab_key()]);
+            frame(ctx, tab, vec![text("x")]);
+            if tab.input.ends_with('x') {
+                tab.input.clear();
+                return;
+            }
+        }
+        panic!("could not focus the console prompt input: {:?}", tab.input);
+    }
+
+    /// Regression: a state change that adds or removes widgets before the
+    /// prompt (spinner while the agent works, approval row) must not shift the
+    /// prompt's widget id, because that silently drops keyboard focus and the
+    /// next letters typed go nowhere.
+    #[test]
+    fn prompt_keeps_focus_when_agent_state_changes() {
+        let ctx = egui::Context::default();
+        let mut tab = ConsoleTab::default();
+        frame(&ctx, &mut tab, vec![]);
+        focus_prompt(&ctx, &mut tab);
+
+        tab.working = true; // the "working" spinner appears before the prompt
+        frame(&ctx, &mut tab, vec![]);
+        frame(&ctx, &mut tab, vec![text("a")]);
+
+        tab.pending = Some("Allow scan with {\"cwd\": \"/tmp\"}?".into()); // approval row
+        frame(&ctx, &mut tab, vec![]);
+        frame(&ctx, &mut tab, vec![text("b")]);
+
+        tab.working = false; // run finishes, spinner disappears
+        tab.pending = None;
+        frame(&ctx, &mut tab, vec![]);
+        frame(&ctx, &mut tab, vec![text("c")]);
+
+        assert_eq!(tab.input, "abc", "letters after the first were dropped");
+    }
 }
