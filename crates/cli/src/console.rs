@@ -25,6 +25,8 @@ pub struct ConsoleOptions {
     pub model_ref: String,
     pub max_steps: usize,
     pub trace_dir: Option<PathBuf>,
+    pub allow_mutations: bool,
+    pub auto: std::collections::BTreeSet<String>,
 }
 
 enum Request {
@@ -38,6 +40,10 @@ enum WorkerEvent {
         ok: bool,
         preview: String,
     },
+    Approval {
+        name: String,
+        arguments: String,
+    },
     Final {
         text: String,
         steps: usize,
@@ -47,13 +53,17 @@ enum WorkerEvent {
     Error(String),
 }
 
+#[allow(clippy::too_many_arguments)]
 fn worker(
     client: llm::OpenAiModel,
     model_ref: String,
     max_steps: usize,
     trace_dir: Option<PathBuf>,
+    allow_mutations: bool,
+    auto: std::collections::BTreeSet<String>,
     requests: Receiver<Request>,
     events: Sender<WorkerEvent>,
+    approvals: Receiver<bool>,
 ) {
     while let Ok(request) = requests.recv() {
         match request {
@@ -78,8 +88,29 @@ fn worker(
                         preview,
                     });
                 };
+                let approve = |spec: &ocstudio_core::agent_api::ToolSpec,
+                               arguments: &serde_json::Value| {
+                    if auto.contains(spec.name) {
+                        return true;
+                    }
+                    if !allow_mutations {
+                        return false;
+                    }
+                    let arguments = serde_json::to_string(arguments).unwrap_or_default();
+                    if events
+                        .send(WorkerEvent::Approval {
+                            name: spec.name.to_string(),
+                            arguments,
+                        })
+                        .is_err()
+                    {
+                        return false;
+                    }
+                    approvals.recv().unwrap_or(false)
+                };
                 let mut agent = agent_loop::Agent::new(&client, &model_ref);
-                agent.read_only = true;
+                agent.read_only = auto.is_empty() && !allow_mutations;
+                agent.approve = Some(&approve);
                 agent.max_steps = max_steps;
                 agent.trace = trace.as_ref();
                 agent.events = Some(&sink);
@@ -126,10 +157,12 @@ struct Console {
     auto_scroll: bool,
     quit: bool,
     model: String,
+    approvals: Sender<bool>,
+    pending_approval: Option<String>,
 }
 
 impl Console {
-    fn new(model: String) -> Self {
+    fn new(model: String, approvals: Sender<bool>) -> Self {
         Self {
             entries: vec![Entry {
                 kind: EntryKind::Info,
@@ -143,6 +176,8 @@ impl Console {
             auto_scroll: true,
             quit: false,
             model,
+            approvals,
+            pending_approval: None,
         }
     }
 
@@ -201,12 +236,16 @@ impl Console {
                 });
                 self.auto_scroll = true;
             }
+            WorkerEvent::Approval { name, arguments } => {
+                self.pending_approval = Some(format!("allow {name} with {arguments}? [y/N]"));
+            }
             WorkerEvent::Final {
                 text,
                 steps,
                 usage,
                 trace,
             } => {
+                self.pending_approval = None;
                 self.working = false;
                 if !text.is_empty() {
                     self.entries.push(Entry {
@@ -311,14 +350,25 @@ fn draw(frame: &mut Frame, console: &Console) {
     };
     frame.render_widget(transcript.scroll((scroll as u16, 0)), chunks[0]);
 
-    let input: String = console.input.iter().collect();
-    let block = Block::bordered().title(" prompt · Enter sends · /help ");
-    let inner = block.inner(chunks[1]);
-    frame.render_widget(Paragraph::new(format!("> {input}")).block(block), chunks[1]);
-    let x = (inner.x + 2 + console.cursor as u16).min(inner.x + inner.width.saturating_sub(1));
-    frame.set_cursor_position((x, inner.y));
+    if let Some(question) = &console.pending_approval {
+        frame.render_widget(
+            Paragraph::new(question.as_str())
+                .style(Style::default().fg(Color::Yellow))
+                .block(Block::bordered().title(" approval ")),
+            chunks[1],
+        );
+    } else {
+        let input: String = console.input.iter().collect();
+        let block = Block::bordered().title(" prompt · Enter sends · /help ");
+        let inner = block.inner(chunks[1]);
+        frame.render_widget(Paragraph::new(format!("> {input}")).block(block), chunks[1]);
+        let x = (inner.x + 2 + console.cursor as u16).min(inner.x + inner.width.saturating_sub(1));
+        frame.set_cursor_position((x, inner.y));
+    }
 
-    let status = if console.working {
+    let status = if console.pending_approval.is_some() {
+        format!(" {} · approval pending · y allow · n deny ", console.model)
+    } else if console.working {
         format!(" {} · working {} ", console.model, console.spinner())
     } else {
         format!(" {} · ready ", console.model)
@@ -332,6 +382,21 @@ fn draw(frame: &mut Frame, console: &Console) {
 
 fn handle_key(console: &mut Console, key: KeyEvent, requests: &Sender<Request>) {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    if console.pending_approval.is_some() {
+        match key.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') => {
+                let _ = console.approvals.send(true);
+                console.pending_approval = None;
+            }
+            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                let _ = console.approvals.send(false);
+                console.pending_approval = None;
+            }
+            KeyCode::Char('c') if ctrl => console.quit = true,
+            _ => {}
+        }
+        return;
+    }
     match key.code {
         KeyCode::Char('c') | KeyCode::Char('q') if ctrl => console.quit = true,
         KeyCode::Char(character) if !ctrl => {
@@ -373,17 +438,28 @@ pub fn run(options: ConsoleOptions) -> Result<()> {
         model_ref,
         max_steps,
         trace_dir,
+        allow_mutations,
+        auto,
     } = options;
     let model = model_ref.clone();
     let (request_tx, request_rx) = mpsc::channel();
     let (event_tx, event_rx) = mpsc::channel();
+    let (approval_tx, approval_rx) = mpsc::channel();
     std::thread::spawn(move || {
         worker(
-            client, model_ref, max_steps, trace_dir, request_rx, event_tx,
+            client,
+            model_ref,
+            max_steps,
+            trace_dir,
+            allow_mutations,
+            auto,
+            request_rx,
+            event_tx,
+            approval_rx,
         )
     });
 
-    let mut console = Console::new(model);
+    let mut console = Console::new(model, approval_tx);
     let mut terminal = ratatui::init();
     let result = event_loop(&mut terminal, &mut console, &request_tx, &event_rx);
     ratatui::restore();
@@ -422,7 +498,8 @@ mod tests {
     use super::*;
 
     fn console() -> Console {
-        Console::new("test/model".to_string())
+        let (approvals, _rx) = mpsc::channel();
+        Console::new("test/model".to_string(), approvals)
     }
 
     #[test]

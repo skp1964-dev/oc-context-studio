@@ -128,6 +128,17 @@ and the trace corpus. Goal 4 (natural-language console) starts with `ask` and
 reuses the same loop in the GUI later. The non-goals are intact: OpenCode stays
 opaque, no always-on mutating tool, no parallel policy engine.
 
+## Status (2026-12-22)
+
+| Phase | Status |
+|---|---|
+| 0 | Done — audit in the section above |
+| 1 | Done — `llm.rs`, `agent_loop.rs`, `ocstudio-cli ask`, plus the `ocstudio-cli console` TUI (ratatui) |
+| 2 | Done — `--allow-mutations` with interactive confirmation and `--auto TOOL[,TOOL]` in `ask`/`console`, in-console y/n approval bar, and the GUI **Agent** tab |
+| 3 | In progress — traces include the prompt, `agent export` emits training samples, `agent eval FIXTURES` scores expected tool calls; baseline model scores still pending |
+| 4 | External pipeline (documented) |
+| 5 | Optional; the MCP server already exposes the same tool contract |
+
 ## Open decisions (owner)
 
 - Default model for the console, and whether local-only is the default.

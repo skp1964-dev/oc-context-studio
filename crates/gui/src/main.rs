@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
+mod console;
 mod launcher;
 
 fn main() -> Result<()> {
@@ -44,6 +45,7 @@ enum Tab {
     Instructions,
     Findings,
     Providers,
+    Console,
 }
 
 enum MeasureMsg {
@@ -256,6 +258,7 @@ struct App {
     launcher: launcher::LauncherState,
     launch_rx: Option<Receiver<Result<String, String>>>,
     launching: bool,
+    console: console::ConsoleTab,
 }
 
 impl App {
@@ -303,6 +306,7 @@ impl App {
             launcher: launcher::LauncherState::default(),
             launch_rx: None,
             launching: false,
+            console: console::ConsoleTab::default(),
         };
         app.reload_profiles();
         if app.profiles.is_empty() {
@@ -2387,6 +2391,7 @@ impl eframe::App for App {
         self.drain_test(ctx);
         self.drain_onboard(ctx);
         self.drain_provider(ctx);
+        self.console.drain(ctx);
         self.drain_folder(ctx);
         self.launcher.drain(ctx);
         self.drain_launch(ctx);
@@ -2720,6 +2725,11 @@ impl eframe::App for App {
                     .on_hover_text("Files merged into every request (AGENTS.md and extras).");
                 ui.selectable_value(&mut self.tab, Tab::Findings, "Findings")
                     .on_hover_text("Waste and configuration problems detected by the doctor.");
+                ui.selectable_value(&mut self.tab, Tab::Console, "Agent")
+                    .on_hover_text(
+                        "Natural-language agent console: a model drives ocstudio's tools, \
+                         with approval for mutations.",
+                    );
                 ui.selectable_value(&mut self.tab, Tab::Providers, "Providers")
                     .on_hover_text(
                         "Manage global model providers, including local Basalt, Ollama, \
@@ -2732,6 +2742,10 @@ impl eframe::App for App {
                 self.providers_tab(ui);
                 return;
             }
+            if self.tab == Tab::Console {
+                self.console.ui(ui);
+                return;
+            }
 
             if self.cur().is_none() {
                 ui.label("Create or select a profile.")
@@ -2740,6 +2754,7 @@ impl eframe::App for App {
             }
 
             match self.tab {
+                Tab::Console => {}
                 Tab::Skills => {
                     ui.horizontal(|ui| {
                         ui.label("Filter")

@@ -2684,6 +2684,7 @@ dependencies = [
  "egui",
  "ocstudio-core",
  "rfd",
+ "serde_json",
 ]
 
 [[package]]

@@ -3,8 +3,8 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::engine::{ArgValueCompleter, CompletionCandidate};
 use ocstudio_core::doctor::{doctor, Level};
 use ocstudio_core::{
-    agent_loop, apply, inventory, llm, ops, plugin, profile, providers, workspace, Inventory,
-    Profile,
+    agent_api, agent_loop, apply, inventory, llm, ops, plugin, profile, providers, workspace,
+    Inventory, Profile,
 };
 use std::ffi::OsStr;
 use std::io::Read;
@@ -95,6 +95,31 @@ fn complete_providers(current: &OsStr) -> Vec<CompletionCandidate> {
             .map(|p| p.id),
         current,
     )
+}
+
+/// Tool names allowed without an interactive confirmation.
+fn auto_tools(raw: Option<&str>) -> std::collections::BTreeSet<String> {
+    raw.unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Ask before a mutating tool runs. Non-interactive input denies.
+fn confirm_tool(spec: &agent_api::ToolSpec, arguments: &serde_json::Value) -> bool {
+    use std::io::IsTerminal;
+    if !std::io::stdin().is_terminal() {
+        return false;
+    }
+    let args: String = arguments.to_string().chars().take(200).collect::<String>();
+    eprintln!("allow tool '{}' with {args}? [y/N]", spec.name);
+    let mut answer = String::new();
+    if std::io::stdin().read_line(&mut answer).is_err() {
+        return false;
+    }
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
 /// Resolve a model reference and build the chat client used by `ask` and
@@ -364,6 +389,12 @@ enum Cmd {
         /// Do not write a trace.
         #[arg(long)]
         no_trace: bool,
+        /// Allow mutating tools after an interactive confirmation.
+        #[arg(long)]
+        allow_mutations: bool,
+        /// Tool names to run without asking (comma-separated; implies mutations).
+        #[arg(long, value_name = "TOOL[,TOOL]")]
+        auto: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -381,6 +412,12 @@ enum Cmd {
         /// Maximum model turns per request.
         #[arg(long)]
         max_steps: Option<usize>,
+        /// Allow mutating tools after an in-console confirmation.
+        #[arg(long)]
+        allow_mutations: bool,
+        /// Tool names to run without asking (comma-separated; implies mutations).
+        #[arg(long, value_name = "TOOL[,TOOL]")]
+        auto: Option<String>,
     },
     /// Open an existing session, switch its profile agent, or create a new
     /// native-agent session from a profile.
@@ -437,6 +474,30 @@ enum AgentCmd {
         #[arg(add = ArgValueCompleter::new(complete_profile))]
         name: String,
         /// Print the Agent.Info fields as JSON instead of the Markdown file.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Export JSONL traces as fine-tuning samples.
+    Export {
+        /// Trace directory (default: <ocstudio>/traces).
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Output file (default: stdout).
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Run fixture prompts and score the tools the model calls.
+    Eval {
+        /// Fixtures JSON: [{"prompt": "...", "expect_tools": ["scan"]}]
+        fixtures: PathBuf,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long, value_name = "VAR")]
+        api_key_env: Option<String>,
+        #[arg(long)]
+        api_key_stdin: bool,
+        #[arg(long)]
+        max_steps: Option<usize>,
         #[arg(long)]
         json: bool,
     },
@@ -1826,6 +1887,118 @@ fn run() -> Result<()> {
                     print!("{}", apply::agent_markdown(&p, &i)?);
                 }
             }
+            AgentCmd::Export { dir, out } => {
+                let directory = dir.unwrap_or_else(|| {
+                    let (profiles, _) = apply::studio_paths();
+                    profiles.parent().unwrap_or(&profiles).join("traces")
+                });
+                let samples = agent_loop::export_samples(&directory)?;
+                let lines: Vec<String> = samples
+                    .iter()
+                    .map(serde_json::to_string)
+                    .collect::<Result<_, _>>()?;
+                let text = format!("{}\n", lines.join("\n"));
+                match out {
+                    Some(path) => {
+                        std::fs::write(&path, text)?;
+                        eprintln!("wrote {} sample(s) to {}", samples.len(), path.display());
+                    }
+                    None => print!("{text}"),
+                }
+            }
+            AgentCmd::Eval {
+                fixtures,
+                model,
+                api_key_env,
+                api_key_stdin,
+                max_steps,
+                json,
+            } => {
+                let (client, model_ref) = chat_client(model, api_key_env, api_key_stdin)?;
+                let raw = std::fs::read_to_string(&fixtures)
+                    .with_context(|| format!("read fixtures {}", fixtures.display()))?;
+                let fixtures: serde_json::Value =
+                    serde_json::from_str(&raw).context("parse fixtures JSON")?;
+                let fixtures = fixtures
+                    .as_array()
+                    .context("fixtures must be a JSON array")?
+                    .iter()
+                    .map(|fixture| {
+                        let prompt = fixture
+                            .get("prompt")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or_default()
+                            .to_string();
+                        let expected: Vec<String> = fixture
+                            .get("expect_tools")
+                            .and_then(|value| value.as_array())
+                            .map(|items| {
+                                items
+                                    .iter()
+                                    .filter_map(|item| item.as_str().map(str::to_string))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        (prompt, expected)
+                    })
+                    .collect::<Vec<_>>();
+                let mut reports = Vec::new();
+                for (prompt, expected) in fixtures {
+                    let mut agent = agent_loop::Agent::new(&client, &model_ref);
+                    agent.read_only = true;
+                    if let Some(steps) = max_steps {
+                        agent.max_steps = steps;
+                    }
+                    let (called, error) = match agent.run(&prompt) {
+                        Ok(outcome) => (
+                            outcome
+                                .tool_calls
+                                .iter()
+                                .map(|record| record.name.clone())
+                                .collect::<Vec<_>>(),
+                            None,
+                        ),
+                        Err(error) => (Vec::new(), Some(format!("{error:#}"))),
+                    };
+                    let passed =
+                        error.is_none() && expected.iter().all(|tool| called.contains(tool));
+                    reports.push(serde_json::json!({
+                        "prompt": prompt,
+                        "expected": expected,
+                        "called": called,
+                        "passed": passed,
+                        "error": error,
+                    }));
+                }
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&reports)?);
+                } else {
+                    for report in &reports {
+                        println!(
+                            "{} {}",
+                            if report["passed"].as_bool().unwrap_or(false) {
+                                "PASS"
+                            } else {
+                                "FAIL"
+                            },
+                            report["prompt"].as_str().unwrap_or_default()
+                        );
+                        if let Some(error) = report["error"].as_str() {
+                            println!("  error: {error}");
+                        }
+                    }
+                    let passed = reports
+                        .iter()
+                        .filter(|report| report["passed"].as_bool().unwrap_or(false))
+                        .count();
+                    println!("{passed}/{} fixture(s) passed", reports.len());
+                }
+                let failed = reports
+                    .iter()
+                    .filter(|report| !report["passed"].as_bool().unwrap_or(false))
+                    .count();
+                anyhow::ensure!(failed == 0, "{failed} fixture(s) failed");
+            }
         },
         Cmd::Apply { name } => {
             let i = inv(None)?;
@@ -1848,6 +2021,8 @@ fn run() -> Result<()> {
             max_steps,
             trace,
             no_trace,
+            allow_mutations,
+            auto,
             json,
         } => {
             let prompt = prompt.join(" ");
@@ -1862,8 +2037,13 @@ fn run() -> Result<()> {
                 let root = profiles.parent().unwrap_or(&profiles);
                 Some(agent_loop::TraceWriter::create(&root.join("traces"))?)
             };
+            let auto = auto_tools(auto.as_deref());
+            let approve = |spec: &agent_api::ToolSpec, arguments: &serde_json::Value| {
+                auto.contains(spec.name) || (allow_mutations && confirm_tool(spec, arguments))
+            };
             let mut agent = agent_loop::Agent::new(&client, &model_ref);
-            agent.read_only = true;
+            agent.read_only = auto.is_empty() && !allow_mutations;
+            agent.approve = Some(&approve);
             if let Some(steps) = max_steps {
                 agent.max_steps = steps;
             }
@@ -1890,6 +2070,8 @@ fn run() -> Result<()> {
             api_key_env,
             api_key_stdin,
             max_steps,
+            allow_mutations,
+            auto,
         } => {
             let (client, model_ref) = chat_client(model, api_key_env, api_key_stdin)?;
             let (profiles, _) = apply::studio_paths();
@@ -1899,6 +2081,8 @@ fn run() -> Result<()> {
                 model_ref,
                 max_steps: max_steps.unwrap_or(agent_loop::DEFAULT_MAX_STEPS),
                 trace_dir: Some(root.join("traces")),
+                allow_mutations,
+                auto: auto_tools(auto.as_deref()),
             })?;
         }
         Cmd::Launch {

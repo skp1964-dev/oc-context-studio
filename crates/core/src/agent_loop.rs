@@ -117,6 +117,102 @@ impl TraceWriter {
     }
 }
 
+/// One exported fine-tuning sample: the prompt, the tool sequence and the
+/// final answer of a traced run.
+#[derive(Debug, Clone, Serialize)]
+pub struct TrainingSample {
+    pub prompt: String,
+    pub tools: Vec<ToolTrace>,
+    pub answer: String,
+    pub usage: Usage,
+}
+
+/// One tool call inside an exported sample.
+#[derive(Debug, Clone, Serialize)]
+pub struct ToolTrace {
+    pub name: String,
+    pub arguments: Value,
+    pub allowed: bool,
+    pub ok: bool,
+    pub output: String,
+}
+
+/// Read every `*.jsonl` trace in `directory` and turn complete runs into
+/// training samples. Runs without a final answer are skipped.
+pub fn export_samples(directory: &Path) -> Result<Vec<TrainingSample>> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(directory)
+        .with_context(|| format!("read trace directory {}", directory.display()))?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "jsonl")
+        })
+        .collect();
+    files.sort();
+    let mut samples = Vec::new();
+    for file in files {
+        let text = std::fs::read_to_string(&file)
+            .with_context(|| format!("read trace {}", file.display()))?;
+        let mut tools = Vec::new();
+        let mut result: Option<(String, String, Usage)> = None;
+        for line in text.lines().filter(|line| !line.trim().is_empty()) {
+            let Ok(value) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            match value.get("type").and_then(Value::as_str) {
+                Some("tool") => tools.push(ToolTrace {
+                    name: value
+                        .get("tool")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    arguments: value.get("arguments").cloned().unwrap_or(Value::Null),
+                    allowed: value
+                        .get("allowed")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    ok: value.get("ok").and_then(Value::as_bool).unwrap_or(false),
+                    output: value
+                        .get("output")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                }),
+                Some("result") => {
+                    let prompt = value
+                        .get("prompt")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let answer = value
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let usage = value
+                        .get("usage")
+                        .cloned()
+                        .map(serde_json::from_value)
+                        .transpose()?
+                        .unwrap_or_default();
+                    result = Some((prompt, answer, usage));
+                }
+                _ => {}
+            }
+        }
+        if let Some((prompt, answer, usage)) = result {
+            samples.push(TrainingSample {
+                prompt,
+                tools,
+                answer,
+                usage,
+            });
+        }
+    }
+    Ok(samples)
+}
+
 fn now_ts() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -231,6 +327,7 @@ impl<'a> Agent<'a> {
                         "type": "result",
                         "model": self.model_name,
                         "step": step,
+                        "prompt": prompt,
                         "text": text,
                         "usage": usage,
                     }))?;
@@ -461,6 +558,45 @@ mod tests {
         agent.runner = Some(&runner);
         let error = agent.run("loop").unwrap_err();
         assert!(format!("{error:#}").contains("without a final answer"));
+    }
+
+    #[test]
+    fn exports_traces_as_training_samples() {
+        let dir = std::env::temp_dir().join(format!(
+            "ocstudio-export-test-{}-{}",
+            std::process::id(),
+            TRACE_COUNTER.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("agent-1.jsonl");
+        let lines = [
+            json!({"type": "tool", "tool": "scan", "arguments": {"cwd": "/tmp"}, "allowed": true, "ok": true, "output": "{}"}),
+            json!({"type": "result", "prompt": "inspect", "text": "done", "usage": {"input": 5, "output": 2}}),
+        ];
+        std::fs::write(
+            &path,
+            lines
+                .iter()
+                .map(|line| format!("{line}\n"))
+                .collect::<String>(),
+        )
+        .unwrap();
+        // A run without a result line is not a complete sample.
+        std::fs::write(dir.join("agent-2.jsonl"), "{\"type\":\"tool\"}\n").unwrap();
+        let samples = export_samples(&dir).unwrap();
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples[0].prompt, "inspect");
+        assert_eq!(samples[0].answer, "done");
+        assert_eq!(samples[0].tools.len(), 1);
+        assert_eq!(samples[0].tools[0].name, "scan");
+        assert_eq!(
+            samples[0].usage,
+            Usage {
+                input: 5,
+                output: 2
+            }
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
