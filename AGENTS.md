@@ -379,6 +379,15 @@ docs/                          DESIGN.md, PLAN.md, PLUGINS.md, AGENT_API.md,
     required) and supports list, scan, probe, test, sanitize (dry run, then a
     `Prune N` confirmation that rewrites the model list), add, edit and remove.
 
+20. **The agent loop reuses the tool contract.** `agent_loop.rs` dispatches
+    only through `agent_api` (`tool_spec`/`call_tool`), never through ad-hoc
+    actions. `ocstudio-cli ask` is read-only by default; mutating tools require
+    the approval callback and still go through the validated edit paths. Model
+    access goes through the `llm::ChatModel` trait (OpenAI-compatible first)
+    and provider configuration through `providers::resolve_model_endpoint`.
+    Traces are JSONL, 0600, and redact key/token/secret/password argument
+    fields by construction; never log resolved tokens or file contents.
+
 ## Adding a feature
 
 - New inventory data → `inventory.rs`, add to `Inventory`, keep `Serialize`.

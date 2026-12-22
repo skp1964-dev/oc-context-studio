@@ -56,6 +56,12 @@ ocstudio-plugin     one OpenCode plugin package: server + RPC + Desktop GUI
 - **Compatibility MCP server**: `ocstudio-cli mcp serve` exposes read-only
   inspection tools by default; `--allow-mutations` restores the legacy
   management tool set. It is no longer needed for normal use.
+- **Agentic console** — `ocstudio-cli ask` lets a model drive ocstudio's
+  own read-only tools through a bounded in-process loop over the same tool
+  contract the MCP server exposes (`agent_api`). It reuses configured model
+  providers, accepts any OpenAI-compatible endpoint (local SLMs and
+  fine-tuned checkpoints included), and writes redacted JSONL traces for
+  evaluation and fine-tuning. Mutating tools stay behind explicit approval.
 - **Profiles** are plain JSON: a set of skill IDs, a set of MCP servers, a model
   and a context window. Everything not listed is denied.
 - **Session-aware launcher** browses OpenCode projects and sessions through the

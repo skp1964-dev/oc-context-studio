@@ -3,7 +3,8 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::engine::{ArgValueCompleter, CompletionCandidate};
 use ocstudio_core::doctor::{doctor, Level};
 use ocstudio_core::{
-    apply, inventory, ops, plugin, profile, providers, workspace, Inventory, Profile,
+    agent_loop, apply, inventory, llm, ops, plugin, profile, providers, workspace, Inventory,
+    Profile,
 };
 use std::ffi::OsStr;
 use std::io::Read;
@@ -307,6 +308,31 @@ enum Cmd {
     Apply {
         #[arg(add = ArgValueCompleter::new(complete_profile))]
         name: String,
+    },
+    /// Ask a model to drive ocstudio's read-only tools.
+    Ask {
+        /// Prompt text.
+        prompt: Vec<String>,
+        /// Model reference provider/model (defaults to OPENCODE_MODEL).
+        #[arg(long)]
+        model: Option<String>,
+        /// Override the provider's stored API key environment variable.
+        #[arg(long, value_name = "VAR")]
+        api_key_env: Option<String>,
+        /// Read a one-time API token from stdin (never stored).
+        #[arg(long)]
+        api_key_stdin: bool,
+        /// Maximum model turns before the run stops.
+        #[arg(long)]
+        max_steps: Option<usize>,
+        /// Trace file path (default: <ocstudio>/traces/agent-<stamp>.jsonl).
+        #[arg(long)]
+        trace: Option<PathBuf>,
+        /// Do not write a trace.
+        #[arg(long)]
+        no_trace: bool,
+        #[arg(long)]
+        json: bool,
     },
     /// Open an existing session, switch its profile agent, or create a new
     /// native-agent session from a profile.
@@ -1765,6 +1791,71 @@ fn run() -> Result<()> {
                 r.skills, r.servers, r.disabled_servers
             );
             println!("launch:  ocstudio-cli launch {name}");
+        }
+        Cmd::Ask {
+            prompt,
+            model,
+            api_key_env,
+            api_key_stdin,
+            max_steps,
+            trace,
+            no_trace,
+            json,
+        } => {
+            let prompt = prompt.join(" ");
+            anyhow::ensure!(!prompt.trim().is_empty(), "ask needs a prompt");
+            let model_ref = model
+                .or_else(|| std::env::var("OPENCODE_MODEL").ok())
+                .filter(|value| !value.trim().is_empty())
+                .context("pass --model provider/model (or set OPENCODE_MODEL)")?;
+            let endpoint = providers::resolve_model_endpoint(&model_ref)?;
+            anyhow::ensure!(
+                endpoint.kind == providers::ApiKind::OpenAi,
+                "ask currently supports OpenAI-compatible providers only ({} is {})",
+                endpoint.provider,
+                endpoint.kind.label()
+            );
+            let token = if api_key_stdin {
+                Some(read_stdin_token()?)
+            } else {
+                None
+            };
+            let client = llm::OpenAiModel::new(
+                &endpoint.base_url,
+                api_key_env.or(endpoint.api_key_env),
+                token,
+            );
+            let trace_writer = if no_trace {
+                None
+            } else if let Some(path) = trace {
+                Some(agent_loop::TraceWriter::at(path))
+            } else {
+                let (profiles, _) = apply::studio_paths();
+                let root = profiles.parent().unwrap_or(&profiles);
+                Some(agent_loop::TraceWriter::create(&root.join("traces"))?)
+            };
+            let mut agent = agent_loop::Agent::new(&client, &model_ref);
+            agent.read_only = true;
+            if let Some(steps) = max_steps {
+                agent.max_steps = steps;
+            }
+            agent.trace = trace_writer.as_ref();
+            let outcome = agent.run(&prompt)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&outcome)?);
+            } else {
+                println!("{}", outcome.text);
+                eprintln!(
+                    "({} step(s), {} tool call(s), {} input / {} output tokens)",
+                    outcome.steps,
+                    outcome.tool_calls.len(),
+                    outcome.usage.input,
+                    outcome.usage.output
+                );
+                if let Some(trace) = &trace_writer {
+                    eprintln!("trace: {}", trace.path().display());
+                }
+            }
         }
         Cmd::Launch {
             name,

@@ -1,10 +1,12 @@
 pub mod agent_api;
+pub mod agent_loop;
 pub mod apply;
 pub mod compare;
 pub mod config_edit;
 pub mod doctor;
 pub mod inventory;
 pub mod library;
+pub mod llm;
 pub mod mcp_server;
 pub mod measure;
 pub mod models;

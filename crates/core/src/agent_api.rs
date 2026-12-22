@@ -532,6 +532,11 @@ pub fn tool_specs() -> Vec<ToolSpec> {
     ]
 }
 
+/// Look up one tool descriptor by name.
+pub fn tool_spec(name: &str) -> Option<ToolSpec> {
+    tool_specs().into_iter().find(|tool| tool.name == name)
+}
+
 pub fn call_tool(name: &str, args: Value) -> Result<Value, ToolError> {
     let args = if args.is_null() { json!({}) } else { args };
     match name {

@@ -106,9 +106,7 @@ fn tools_call(params: &Value, read_only: bool) -> Result<Value, RpcError> {
         .get("name")
         .and_then(Value::as_str)
         .ok_or_else(|| RpcError::invalid_params("tools/call requires a string `name`"))?;
-    let spec = agent_api::tool_specs()
-        .into_iter()
-        .find(|tool| tool.name == name)
+    let spec = agent_api::tool_spec(name)
         .ok_or_else(|| RpcError::invalid_params(format!("unknown tool: {name}")))?;
     if read_only && !spec.read_only {
         return Err(RpcError::invalid_params(format!(

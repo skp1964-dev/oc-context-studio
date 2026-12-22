@@ -583,7 +583,10 @@ fn validate_token(raw: &str) -> Result<String> {
 
 /// Resolve the request token: an explicit transient token wins, otherwise the
 /// named environment variable. The token is never logged or stored.
-fn resolve_token(api_key_env: Option<&str>, api_key: Option<&str>) -> Result<Option<String>> {
+pub(crate) fn resolve_token(
+    api_key_env: Option<&str>,
+    api_key: Option<&str>,
+) -> Result<Option<String>> {
     if let Some(raw) = api_key.map(str::trim).filter(|s| !s.is_empty()) {
         return Ok(Some(validate_token(raw)?));
     }
@@ -598,9 +601,9 @@ fn resolve_token(api_key_env: Option<&str>, api_key: Option<&str>) -> Result<Opt
     Ok(Some(validate_token(&value)?))
 }
 
-struct HttpReply {
-    status: u16,
-    body: String,
+pub(crate) struct HttpReply {
+    pub(crate) status: u16,
+    pub(crate) body: String,
 }
 
 fn escape_curl_config(value: &str) -> String {
@@ -613,7 +616,7 @@ fn escape_curl_config(value: &str) -> String {
 
 /// Run curl with headers supplied through stdin config, keeping tokens out of
 /// the process argument list.
-fn curl_request(
+pub(crate) fn curl_request(
     url: &str,
     method: &str,
     headers: &[(String, String)],
@@ -692,7 +695,7 @@ fn tail_text(text: &str, limit: usize) -> String {
     format!("…{tail}")
 }
 
-fn error_detail(body: &str) -> String {
+pub(crate) fn error_detail(body: &str) -> String {
     if let Ok(value) = serde_json::from_str::<Value>(body) {
         if let Some(message) = value
             .pointer("/error/message")
@@ -711,7 +714,11 @@ fn error_detail(body: &str) -> String {
     }
 }
 
-fn auth_headers(kind: ApiKind, token: Option<&str>, bearer: bool) -> Vec<(String, String)> {
+pub(crate) fn auth_headers(
+    kind: ApiKind,
+    token: Option<&str>,
+    bearer: bool,
+) -> Vec<(String, String)> {
     let mut headers = vec![("Accept".to_string(), "application/json".to_string())];
     match kind {
         ApiKind::OpenAi => {
@@ -1610,6 +1617,46 @@ pub fn set_enabled(id: &str, enabled: bool) -> Result<ProviderToggleResult> {
         enabled,
         changed,
         path,
+    })
+}
+
+/// A configured provider/model resolved to its endpoint details.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelEndpoint {
+    pub provider: String,
+    pub model: String,
+    pub kind: ApiKind,
+    pub base_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_env: Option<String>,
+}
+
+/// Resolve a `provider/model` reference against the active native config.
+pub fn resolve_model_endpoint(model_ref: &str) -> Result<ModelEndpoint> {
+    let (provider_id, model_id) = model_ref
+        .split_once('/')
+        .with_context(|| format!("model '{model_ref}' must be provider/model"))?;
+    if provider_id.trim().is_empty() || model_id.trim().is_empty() {
+        bail!("model '{model_ref}' must be provider/model");
+    }
+    let Some((_, document)) = config_edit::read_native_config()? else {
+        bail!(
+            "no native config at {}",
+            config_edit::native_config_path().display()
+        );
+    };
+    let details = provider_details(&document, provider_id).with_context(|| {
+        format!(
+            "provider '{provider_id}' is not configured in {}; see 'ocstudio-cli provider list'",
+            config_edit::native_config_path().display()
+        )
+    })?;
+    Ok(ModelEndpoint {
+        provider: provider_id.to_string(),
+        model: model_id.to_string(),
+        kind: details.kind,
+        base_url: details.base_url,
+        api_key_env: details.api_key_env,
     })
 }
 
